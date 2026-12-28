@@ -34,6 +34,7 @@ import streamlit as st
 import yaml
 
 import launcher_core as core
+import ui_style as ui
 from help_text import HELP
 
 st.set_page_config(
@@ -42,13 +43,8 @@ st.set_page_config(
     layout="wide",
 )
 
-# While a part of the page re-runs (the Jobs tab's auto-refresh), Streamlit
-# fades what it shows until redrawn: keep it readable and usable instead.
-st.markdown(
-    "<style>[data-stale='true']{opacity:1 !important;transition:none "
-    "!important;}</style>",
-    unsafe_allow_html=True,
-)
+# Keep live auto-refresh regions crisp and apply the workbench theme CSS.
+st.html(ui.theme_css())
 
 CLUSTERS = core.load_clusters(Path(__file__).with_name("clusters.yaml"))
 
@@ -2382,6 +2378,11 @@ def show_check(report: dict) -> None:
     if report["valid"]:
         st.success("Every config is valid.", icon=":material/check_circle:")
     if rows:
+        kpi_html = ui.plan_kpi_strip_html(
+            [seg["plan"] for seg in report["segmentations"] if seg.get("plan")]
+        )
+        if kpi_html:
+            st.html(kpi_html)
         # One column per segmentation: a dozen fields stay readable.
         import pandas as pd
 
@@ -3773,6 +3774,7 @@ def job_progress(job: dict, steps: list[dict], result) -> dict | None:
         return None
     convert_only = job.get("kind") == "convert"
     with section(":material/data_usage: Progress", f"`{status['work_dir']}`"):
+        st.html(ui.pipeline_stepper_html(job, status, steps))
         # The shared steps first, while they matter: convert, occupancy.
         latest = {s["rule"]: s for s in steps}
         for rule, done, what in (
@@ -4282,6 +4284,9 @@ def job_results(status: dict) -> None:
                 )
             rows.append(row)
         if rows:
+            seam_html = ui.seam_quality_html(done)
+            if seam_html:
+                st.html(seam_html)
             st.dataframe(rows, hide_index=True)
             st.caption(
                 "seam: objects ending on a tile seam, against inside: on an "
@@ -4569,8 +4574,18 @@ with st.sidebar:
         "environment is chosen in *Plan & launch*, from the config.",
         height=68,
     )
+    if get_client() is not None and st.session_state.get("cluster_info"):
+        cap_html = ui.cluster_capacity_html(st.session_state["cluster_info"])
+        if cap_html:
+            st.html(cap_html)
 
-st.title(":material/grid_view: patchworks launcher")
+st.html(
+    ui.brand_header_html(
+        st.session_state.get("ssh_target", ""),
+        wf_dir,
+        connected=get_client() is not None,
+    )
+)
 
 # Simple or Advanced, kept while the page is away (no connection yet, or
 # lost): set here, a widget's value survives the runs that do not draw it.
@@ -4603,122 +4618,174 @@ tab_config, tab_launch, tab_jobs = st.tabs(
 )
 
 with tab_config:
-    st.radio(
-        "settings",
-        core.FORM_MODES,
-        horizontal=True,
-        key="form_mode",
-        help=HELP["form_mode"],
-    )
-    # Filled once the form is drawn: what Simple shows although it is
-    # Advanced-only.
-    simple_notice = st.empty()
-    with st.expander(
-        "Start from a template or a past run", icon=":material/history:"
-    ):
-        start_from_form(
-            wf_dir,
-            core.parse_registry(
-                read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
-            ),
+    col_form, col_rail = st.columns([2.2, 1], gap="medium")
+    with col_form:
+        st.radio(
+            "settings",
+            core.FORM_MODES,
+            horizontal=True,
+            key="form_mode",
+            help=HELP["form_mode"],
         )
-    with section(":material/alt_route: Run"):
-        kind = (
-            st.segmented_control(
-                "how many label images",
-                core.RUN_KINDS,
-                **_init("run_kind", default=core.RUN_KINDS[0]),
-            )
-            or core.RUN_KINDS[0]
-        )
-    single = kind.startswith("One")
-
-    with section(
-        ":material/image: Image",
-        "The image to segment, and where every result goes.",
-    ):
-        shared = image_form()
-    with (
-        advanced_only("tiling"),
-        section(
-            ":material/grid_on: Tiling",
-            "How the image is cut into tiles for the GPU jobs.",
-        ),
-    ):
-        shared |= tiling_form()
-
-    if single:
-        relations, review = [], {}
-        with section(":material/category: Segmentation"):
-            segs = [segmentation_form()]
-    else:
-        with section(
-            ":material/category: Segmentations",
-            "Each gets its own label name, channel and method; they share "
-            "the image and tiling above.",
+        # Filled once the form is drawn: what Simple shows although it is
+        # Advanced-only.
+        simple_notice = st.empty()
+        with st.expander(
+            "Start from a template or a past run", icon=":material/history:"
         ):
-            segs = segmentations_form()
-        labels = [s["label_name"] for s in segs]
-        with section(":material/hub: Relations and review"):
-            relations, review = relations_form(labels)
-
-    with section(":material/output: Outputs"):
-        relate, bundle = jobs_form(single)
-        shared |= outputs_form()
-
-    if st.session_state["form_mode"] == core.FORM_MODES[0]:
-        simple_view(simple_notice)
-
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    files: dict = {}
-    problems: list[str] = []
-    try:
-        # One segmentation too: run_multi zips the results at the end.
-        name = f"multi_{stamp}"
-        if single:
-            name = f"{core.safe_name(segs[0]['label_name'])}_{stamp}"
-        files = core.build_multi(
-            shared,
-            segs,
-            relations,
-            directory=f"{wf_dir}/config/launcher_{name}",
-            relate=relate,
-            bundle=bundle,
-            review=review,
-        )
-        problems = core.multi_problems(files)
-        seg_cfgs = [c for p, c in files.items() if not p.endswith("multi.yaml")]
-        missing = sorted({m for c in seg_cfgs for m in core.missing_fields(c)})
-        problems += sorted(
-            {p for c in seg_cfgs for p in core.config_problems(c)}
-        )
-        if missing:
-            problems.insert(0, f"still to fill in: {', '.join(missing)}")
-    except Exception as exc:
-        problems = [f"the config is not valid yet: {exc}"]
-
-    with section(":material/fact_check: Check"):
-        draft = files  # what the form holds, even with problems left
-        if problems:
-            files = {}
-            for problem in problems:
-                st.warning(problem, icon=":material/edit_note:")
-        else:
-            st.success(
-                "The config is complete: go to **2 · Plan & launch**.",
-                icon=":material/check_circle:",
+            start_from_form(
+                wf_dir,
+                core.parse_registry(
+                    read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
+                ),
             )
-            for path, content in files.items():
-                title = path.rsplit("/", 1)[-1]
-                with st.expander(
-                    f"Config to upload: {title}", icon=":material/code:"
-                ):
-                    st.caption(f"`{path}`")
-                    st.code(yaml.safe_dump(content, sort_keys=False), "yaml")
-        if draft:
-            save_template_form(draft)
-    st.session_state["files"] = files
-    st.session_state["run_name"] = name if files else None
+        with section(":material/alt_route: Run"):
+            kind = (
+                st.segmented_control(
+                    "how many label images",
+                    core.RUN_KINDS,
+                    **_init("run_kind", default=core.RUN_KINDS[0]),
+                )
+                or core.RUN_KINDS[0]
+            )
+        single = kind.startswith("One")
+
+        with section(
+            ":material/image: Image",
+            "The image to segment, and where every result goes.",
+        ):
+            shared = image_form()
+        with (
+            advanced_only("tiling"),
+            section(
+                ":material/grid_on: Tiling",
+                "How the image is cut into tiles for the GPU jobs.",
+            ),
+        ):
+            shared |= tiling_form()
+
+        if single:
+            relations, review = [], {}
+            with section(":material/category: Segmentation"):
+                segs = [segmentation_form()]
+        else:
+            with section(
+                ":material/category: Segmentations",
+                "Each gets its own label name, channel and method; they share "
+                "the image and tiling above.",
+            ):
+                segs = segmentations_form()
+            labels = [s["label_name"] for s in segs]
+            with section(":material/hub: Relations and review"):
+                relations, review = relations_form(labels)
+
+        with section(":material/output: Outputs"):
+            relate, bundle = jobs_form(single)
+            shared |= outputs_form()
+
+        if st.session_state["form_mode"] == core.FORM_MODES[0]:
+            simple_view(simple_notice)
+
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        files: dict = {}
+        problems: list[str] = []
+        try:
+            # One segmentation too: run_multi zips the results at the end.
+            name = f"multi_{stamp}"
+            if single:
+                name = f"{core.safe_name(segs[0]['label_name'])}_{stamp}"
+            files = core.build_multi(
+                shared,
+                segs,
+                relations,
+                directory=f"{wf_dir}/config/launcher_{name}",
+                relate=relate,
+                bundle=bundle,
+                review=review,
+            )
+            problems = core.multi_problems(files)
+            seg_cfgs = [
+                c for p, c in files.items() if not p.endswith("multi.yaml")
+            ]
+            missing = sorted(
+                {m for c in seg_cfgs for m in core.missing_fields(c)}
+            )
+            problems += sorted(
+                {p for c in seg_cfgs for p in core.config_problems(c)}
+            )
+            if missing:
+                problems.insert(0, f"still to fill in: {', '.join(missing)}")
+        except Exception as exc:
+            problems = [f"the config is not valid yet: {exc}"]
+
+        with section(":material/fact_check: Check"):
+            draft = files  # what the form holds, even with problems left
+            if problems:
+                files = {}
+                for problem in problems:
+                    st.warning(problem, icon=":material/edit_note:")
+            else:
+                st.success(
+                    "The config is complete: go to **2 · Plan & launch**.",
+                    icon=":material/check_circle:",
+                )
+                for path, content in files.items():
+                    title = path.rsplit("/", 1)[-1]
+                    with st.expander(
+                        f"Config to upload: {title}", icon=":material/code:"
+                    ):
+                        st.caption(f"`{path}`")
+                        st.code(
+                            yaml.safe_dump(content, sort_keys=False), "yaml"
+                        )
+            if draft:
+                save_template_form(draft)
+        st.session_state["files"] = files
+        st.session_state["run_name"] = name if files else None
+
+    with col_rail:
+        with section(
+            ":material/account_tree: Pipeline & preflight",
+            "Live overview of what will run on the cluster.",
+        ):
+            st.html(
+                ui.pipeline_dag_svg(
+                    shared,
+                    segs,
+                    relations,
+                    bundle=bool(bundle),
+                )
+            )
+            seg_names = [s.get("label_name", "").strip() for s in segs]
+            unique_ok = all(seg_names) and len(set(seg_names)) == len(seg_names)
+            checks = [
+                (True, "SSH connection active"),
+                (
+                    bool(shared.get("input", "").strip()),
+                    "Input image selected"
+                    if shared.get("input", "").strip()
+                    else "Input image missing",
+                ),
+                (
+                    bool(shared.get("work_dir", "").strip()),
+                    "Work directory set"
+                    if shared.get("work_dir", "").strip()
+                    else "Work directory missing",
+                ),
+                (
+                    unique_ok,
+                    f"Unique label names ({len(seg_names)})"
+                    if unique_ok
+                    else "Duplicate or empty label name",
+                ),
+                (
+                    not problems,
+                    "Ready for 2 · Plan & launch"
+                    if not problems
+                    else f"{len(problems)} config issue(s) to fix",
+                ),
+            ]
+            st.html(ui.preflight_checklist_html(checks))
 
 with tab_launch:
     files = st.session_state.get("files")
@@ -5236,8 +5303,37 @@ with tab_jobs:
             ):
                 st.caption(f"`{job['log']}`")
                 tail = _tail(job["log"], 300)
+                c_sev, c_q = st.columns([1, 2])
+                log_sev = c_sev.selectbox(
+                    "log level",
+                    ["ALL", "INFO", "WARN", "ERROR"],
+                    key="ctrl_log_sev",
+                    label_visibility="collapsed",
+                )
+                log_query = c_q.text_input(
+                    "filter log",
+                    placeholder="Filter log lines…",
+                    key="ctrl_log_q",
+                    label_visibility="collapsed",
+                )
+                shown_log, log_counts = ui.filter_log_lines(
+                    tail or "",
+                    severity=log_sev,
+                    query=log_query,
+                )
+                if log_counts["ERROR"] or log_counts["WARN"]:
+                    st.caption(
+                        f"{log_counts['ERROR']} error(s) · "
+                        f"{log_counts['WARN']} warning(s) · "
+                        f"{log_counts['ALL']} line(s)"
+                    )
                 st.code(
-                    tail or "(log is empty so far)",
+                    shown_log
+                    or (
+                        "(no matching log lines)"
+                        if tail
+                        else "(log is empty so far)"
+                    ),
                     language="text",
                     height=500,
                 )

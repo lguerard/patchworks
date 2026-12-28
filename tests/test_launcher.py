@@ -3025,3 +3025,185 @@ def test_stop_neuroglancer_kills_process_group_and_clears_state():
     assert closed == ["l"]
     assert cmds == ["kill -- -'123 456'"]
     assert "neuroglancer" not in fake_st.session_state
+
+
+def test_ui_style_css_and_header_invariants():
+    """theme_css preserves stale-opacity rule and avoids .st-key-advanced_."""
+    import ui_style as ui
+
+    css = ui.theme_css()
+    assert "[data-stale='true']" in css
+    assert "prefers-reduced-motion" in css
+    assert ".st-key-advanced_" not in css
+
+    disconnected = ui.brand_header_html(connected=False)
+    assert "Not connected" in disconnected
+    connected = ui.brand_header_html(
+        "user@<host>", "/w/path", connected=True, n_active=2
+    )
+    assert "Connected" in connected
+    assert "2 active" in connected
+    assert "<host>" not in connected
+    assert "&lt;host&gt;" in connected
+
+
+def test_ui_style_capacity_dag_preflight_and_kpis():
+    """Pure HTML/SVG builders handle GPU sorting, escaping, and empty inputs."""
+    import ui_style as ui
+
+    assert ui.cluster_capacity_html(None) == ""
+    assert ui.cluster_capacity_html({"partitions": {}}) == ""
+    cap = ui.cluster_capacity_html(
+        {
+            "partitions": {
+                "cpu": {"cpus": 100, "idle_cpus": 50, "gres": [], "up": True},
+                "a100": {
+                    "cpus": 16,
+                    "idle_cpus": 8,
+                    "gres": ["gpu:a100:2"],
+                    "up": True,
+                },
+            }
+        }
+    )
+    assert cap.index("a100") < cap.index("cpu")
+    assert "8 / 16 idle" in cap
+
+    dag_single = ui.pipeline_dag_svg(
+        {"level": 1},
+        [{"label_name": "cell<1>", "method": "cellpose", "channel": 0}],
+        [],
+        bundle=False,
+    )
+    assert "image.zarr · L1" in dag_single
+    assert "cell&lt;1&gt;" in dag_single
+    assert "cell<1>" not in dag_single
+    assert "labels" in dag_single
+
+    dag_multi = ui.pipeline_dag_svg(
+        {"level": 0},
+        [
+            {"label_name": "nuclei", "method": "cellpose", "channel": 0},
+            {"label_name": "cilia", "method": "dog", "channel": 2},
+        ],
+        [{"a": "cilia", "b": "nuclei"}],
+        bundle=True,
+    )
+    assert "1 rel · zip" in dag_multi
+
+    pf = ui.preflight_checklist_html([(True, "SSH OK"), (False, "No <input>")])
+    assert "pw-chip-ok" in pf and "pw-chip-warn" in pf
+    assert "No &lt;input&gt;" in pf
+
+    assert ui.plan_kpi_strip_html([]) == ""
+    kpi = ui.plan_kpi_strip_html(
+        [
+            {
+                "grid": [1, 4, 4],
+                "tiles": 16,
+                "tiles_with_signal": 14,
+                "gpu_jobs": 4,
+                "gpu_hours": 1.2,
+                "labels_bytes_uncompressed": 2 * 1024**3,
+            },
+            {
+                "grid": [1, 4, 4],
+                "tiles": 16,
+                "tiles_with_signal": 12,
+                "gpu_jobs": 3,
+                "gpu_hours": 0.8,
+                "labels_bytes_uncompressed": 1024**3,
+            },
+        ]
+    )
+    assert "1 × 4 × 4" in kpi
+    assert "26 / 32" in kpi
+    assert "6 empty skipped (19%)" in kpi
+    assert "7 jobs" in kpi
+    assert "~2.0 GPU h est." in kpi
+    assert "3.0 GiB" in kpi
+
+
+def test_ui_style_stepper_seams_and_log_filter():
+    """Stepper states, seam ratio warnings, and log filtering work cleanly."""
+    import ui_style as ui
+
+    conv = ui.pipeline_stepper_html(
+        {"kind": "convert"}, {"converted": True}, []
+    )
+    assert conv.count("n/a") == 5 and "done" in conv
+
+    running = ui.pipeline_stepper_html(
+        {"kind": "multi"},
+        {
+            "converted": True,
+            "segmentations": [
+                {
+                    "label_name": "cells",
+                    "stage": "segment",
+                    "done": 3,
+                    "total": 10,
+                }
+            ],
+            "relations": [{"a": "a", "b": "b", "current": False, "files": []}],
+            "bundle_current": False,
+        },
+        [{"rule": "segment", "state": "running"}],
+    )
+    assert "active" in running and "pending" in running
+
+    failed = ui.pipeline_stepper_html(
+        {"kind": "multi"},
+        {
+            "converted": True,
+            "segmentations": [
+                {"label_name": "cells", "stage": "segment", "failures": [{}]}
+            ],
+        },
+        [{"rule": "segment", "state": "failed"}],
+    )
+    assert "pw-chip-err" in failed and "failed" in failed
+
+    assert ui.seam_quality_html([{"label_name": "a"}]) == ""
+    seams = ui.seam_quality_html(
+        [
+            {
+                "label_name": "nuclei",
+                "objects": 1200,
+                "seams": {
+                    "z": {"seam_rate": 0.031, "interior_rate": 0.029},
+                    "x": {"seam_rate": 0.056, "interior_rate": 0.026},
+                },
+            }
+        ]
+    )
+    assert "1.07× clean" in seams
+    assert "2.15× check" in seams
+    assert "1,200 obj" in seams
+
+    raw_log = (
+        "INFO starting run\n"
+        "WARNING priority wait\n"
+        "ERROR CUDA out of memory\n"
+        "INFO continuing"
+    )
+    all_out, counts = ui.filter_log_lines(raw_log)
+    assert counts == {"ALL": 4, "INFO": 2, "WARN": 1, "ERROR": 1}
+    assert all_out == raw_log
+    err_out, _ = ui.filter_log_lines(raw_log, severity="ERROR", query="cuda")
+    assert err_out == "ERROR CUDA out of memory"
+    none_out, _ = ui.filter_log_lines(raw_log, severity="WARN", query="cuda")
+    assert none_out == ""
+
+
+def test_app_renders_workbench_dag_and_preflight():
+    """Redesigned Configure workbench renders SVG DAG and preflight cleanly."""
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/scan.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    html_blob = "\n".join(h.proto.body for h in at.get("html"))
+    assert "pw-header" in html_blob
+    assert "pw-dag-wrap" in html_blob
+    assert "pw-preflight" in html_blob
+    assert "SSH connection active" in html_blob
