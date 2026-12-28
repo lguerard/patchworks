@@ -3207,3 +3207,228 @@ def test_app_renders_workbench_dag_and_preflight():
     assert "pw-dag-wrap" in html_blob
     assert "pw-preflight" in html_blob
     assert "SSH connection active" in html_blob
+
+
+def test_core_recipes_qos_fixes_and_gpu_summary():
+    """Pure v3 helpers handle GPU summary, QOS autofix, and built-in recipes."""
+    assert core.cluster_gpu_summary(None) == ""
+    assert core.cluster_gpu_summary({"partitions": {}}) == ""
+    summary = core.cluster_gpu_summary(
+        {
+            "partitions": {
+                "a100": {
+                    "cpus": 64,
+                    "idle_cpus": 32,
+                    "gres": ["gpu:a100:4"],
+                    "up": True,
+                },
+                "cpu": {"cpus": 100, "idle_cpus": 80, "gres": [], "up": True},
+            }
+        }
+    )
+    assert summary == "1 GPU part · 32/64 idle CPU"
+    cpu_only = core.cluster_gpu_summary(
+        {
+            "partitions": {
+                "cpu": {"cpus": 100, "idle_cpus": 50, "gres": [], "up": True}
+            }
+        }
+    )
+    assert cpu_only == "1 part · 50/100 idle CPU"
+
+    info = core.parse_cluster_info(
+        "#partitions\n"
+        "a100|up|7-00:00:00|gpu:a100:4|0/32/0/64\n"
+        "scicore|up|7-00:00:00||0/50/0/100\n"
+        "#assoc\n"
+        "lab||a100-6hours,a100-1day,rtx4090-1day,6hours,1day|6hours\n"
+        "#qos\n"
+        "a100-6hours|06:00:00\n"
+        "a100-1day|1-00:00:00\n"
+        "rtx4090-1day|1-00:00:00\n"
+        "6hours|06:00:00\n"
+        "1day|1-00:00:00\n"
+        "#partqos\n"
+        "PartitionName=a100 AllowQos=a100-6hours,a100-1day Default=NO\n"
+        "PartitionName=scicore AllowQos=ALL Default=YES\n"
+    )
+    assert core.suggested_qos_fixes({}, None) == {}
+    fixes = core.suggested_qos_fixes(
+        {
+            "segment": {
+                "slurm_partition": "a100",
+                "qos": "rtx4090-1day",
+                "runtime": 600,
+            },
+            "merge": {
+                "slurm_partition": "scicore",
+                "qos": "6hours",
+                "runtime": 1000,
+            },
+            "default": {"qos": "bad"},
+        },
+        info,
+    )
+    assert fixes == {"segment": "a100-1day", "merge": "1day"}
+
+    assert set(core.BUILTIN_RECIPES) == {
+        "organoid",
+        "plantseg",
+        "fast2d",
+        "puncta",
+    }
+    for rid, recipe in core.BUILTIN_RECIPES.items():
+        state = core.recipe_form_state(rid)
+        assert not (set(state) & set(core.IMAGE_KEYS))
+        for seg in recipe["segs"]:
+            cfg = {**seg, "input": "/data/scan.czi", "work_dir": "/scratch/r"}
+            assert not core.config_problems(cfg), f"{rid}: {cfg}"
+    org_state = core.recipe_form_state("organoid")
+    assert org_state["run_kind"] == core.RUN_KINDS[1]
+    assert org_state["n_segs"] == 3
+    assert len(org_state["loaded_relations"]) == 2
+
+
+def test_ui_style_v3_components_and_composite():
+    """New pure v3 HTML builders and PIL fluorescence composite work cleanly."""
+    import io
+
+    from PIL import Image
+
+    import ui_style as ui
+
+    hdr = ui.brand_header_html(
+        "u@host",
+        "/wf",
+        connected=True,
+        dataset="/data/sub/organoid_04.czi",
+        gpu_summary="2 GPU part · 16/64 idle CPU",
+    )
+    assert "organoid_04.czi" in hdr
+    assert "2 GPU part · 16/64 idle CPU" in hdr
+
+    assert ui.layer_stack_html([]) == ""
+    stack = ui.layer_stack_html(
+        [
+            {
+                "label_name": "nuclei<0>",
+                "channel": 0,
+                "method": "cellpose",
+                "cp_diameter": 30.0,
+                "cp_do_3d": True,
+            },
+            {
+                "label_name": "cilia",
+                "channel": 2,
+                "method": "dog",
+                "dog_low_sigma": 1.0,
+                "dog_high_sigma": 2.5,
+            },
+            {
+                "label_name": "cells",
+                "channel": 1,
+                "method": "plantseg",
+                "stitch": "iou",
+            },
+        ]
+    )
+    assert "nuclei&lt;0&gt;" in stack
+    assert "diam 30 px · 3D" in stack
+    assert "σ 1→2.5" in stack
+    assert "stitch iou" in stack
+
+    assert ui.tile_occupancy_grid_html([]) == ""
+    occ = ui.tile_occupancy_grid_html(
+        [{"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 14}],
+        empty_threshold=180.0,
+        skip_empty=True,
+    )
+    assert "thr 180" in occ
+    assert "14 / 16 signal tiles" in occ
+    assert "2 skipped (12% GPU saved)" in occ
+    occ_auto = ui.tile_occupancy_grid_html(
+        [{"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 16}],
+        empty_threshold=None,
+        skip_empty=False,
+    )
+    assert "skip_empty off" in occ_auto
+
+    assert ui.slurm_guardrail_html([], None) == ""
+    assert "pw-chip-ok" in ui.slurm_guardrail_html([], {"partitions": {}})
+    bad_guard = ui.slurm_guardrail_html(
+        ["segment: bad qos"], {"partitions": {}}, {"segment": "a100-1day"}
+    )
+    assert "pw-chip-err" in bad_guard
+    assert "segment → a100-1day" in bad_guard
+
+    assert ui.job_cards_html([]) == ""
+    cards = ui.job_cards_html(
+        [
+            {"name": f"run_{i}", "kind": "multi", "started": f"t{i}"}
+            for i in range(5)
+        ],
+        selected_idx=4,
+    )
+    assert "pw-job-card-active" in cards
+    assert "run_4" in cards
+
+    assert ui.failure_diagnostic_html([], []) == ""
+    oom_diag = ui.failure_diagnostic_html(
+        [{"step": "segment", "error": "CUDA out of memory"}], []
+    )
+    assert "OOM / Memory Limit" in oom_diag
+    lock_diag = ui.failure_diagnostic_html(
+        [{"step": "controller", "error": "LockException: locked"}], []
+    )
+    assert "Snakemake Lock" in lock_diag
+
+    def _png(val: int) -> bytes:
+        buf = io.BytesIO()
+        Image.new("L", (160, 120), color=val).save(buf, format="PNG")
+        return buf.getvalue()
+
+    out = ui.composite_channel_image(
+        [_png(120), _png(80), _png(200)],
+        diameter_px=30.0,
+        overlap_px=15.0,
+        voxel_xy_um=0.5,
+    )
+    img = Image.open(io.BytesIO(out))
+    assert img.mode == "RGB"
+    assert img.size == (160, 120)
+
+
+def test_app_v3_recipes_and_autofix_qos():
+    """Recipe button preserves paths and Auto-fix QOS clears invalid QOS error."""
+    pytest.importorskip("paramiko")
+    profile = (ROOT / "workflow/profile/slurm/config.yaml").read_bytes()
+    cluster = (
+        CLUSTER.replace("rtx4090-1day,", "rtx4090-1week,")
+        + "rtx4090-1week|7-00:00:00\n"
+    )
+    ssh = _FakeSSH(
+        {"#partitions": cluster},
+        files={f"{WF}/profile/slurm/config.yaml": profile},
+    )
+    at = _app(ssh, input="/data/organoid.czi", work_dir="/scratch/org")
+    at.run()
+    assert not at.exception
+    assert any("'rtx4090-1day' is not one" in e.value for e in at.error)
+
+    at.button(key="recipe_organoid").click().run()
+    assert not at.exception
+    assert at.text_input(key="input").value == "/data/organoid.czi"
+    assert at.text_input(key="work_dir").value == "/scratch/org"
+    assert at.button_group[0].value == core.RUN_KINDS[1]
+    assert at.session_state["n_segs"] == 3
+    html_blob = "\n".join(h.proto.body for h in at.get("html"))
+    assert "pw-layer-stack" in html_blob
+    assert "nuclei_labels" in html_blob
+    assert "cilia_labels" in html_blob
+
+    at.button(key="autofix_qos").click().run()
+    assert not at.exception
+    assert at.session_state["auto_qos_overrides"]["fixes"] == {
+        "segment": "rtx4090-1week"
+    }
+    assert not any("'rtx4090-1day' is not one" in e.value for e in at.error)

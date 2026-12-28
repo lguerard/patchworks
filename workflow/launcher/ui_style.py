@@ -472,6 +472,196 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-variant-numeric: tabular-nums;
 }
 
+/* v3 slide-over drawer border and hybrid workbench components. */
+[data-testid="stSidebar"] {
+  border-right: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent) !important;
+}
+
+.pw-optical-well {
+  padding: 0.45rem;
+  border-radius: 9px;
+  background: #040812;
+  border: 1px solid color-mix(in srgb, var(--text-color) 20%, transparent);
+}
+
+.pw-layer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.65rem;
+}
+
+.pw-layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: color-mix(in srgb, var(--background-color) 70%, var(--secondary-background-color));
+  font-size: 0.76rem;
+}
+
+.pw-layer-main {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.pw-layer-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.pw-layer-name {
+  font-weight: 600;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-layer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: color-mix(in srgb, var(--text-color) 66%, transparent);
+}
+
+.pw-occ-card {
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--secondary-background-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.pw-occ-head, .pw-occ-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+}
+
+.pw-occ-foot {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--text-color) 68%, transparent);
+}
+
+.pw-occ-grid {
+  display: grid;
+  gap: 4px;
+}
+
+.pw-occ-cell {
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.pw-occ-sig {
+  background: color-mix(in srgb, #22c55e 26%, var(--background-color));
+  border-color: color-mix(in srgb, #22c55e 52%, transparent);
+}
+
+.pw-occ-empty {
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
+  border-color: color-mix(in srgb, var(--text-color) 12%, transparent);
+}
+
+.pw-guardrail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.48rem 0.72rem;
+  margin: 0.4rem 0 0.55rem;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.pw-job-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.5rem;
+  margin: 0.25rem 0 0.65rem;
+}
+
+.pw-job-card {
+  padding: 0.55rem 0.72rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--secondary-background-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.24rem;
+}
+
+.pw-job-card-active {
+  border-color: var(--primary-color);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-color) 40%, transparent);
+}
+
+.pw-job-card-name {
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-job-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.7rem;
+  color: color-mix(in srgb, var(--text-color) 65%, transparent);
+}
+
+.pw-diag-card {
+  margin: 0.45rem 0 0.65rem;
+  padding: 0.68rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #ef4444 45%, transparent);
+  background: color-mix(in srgb, #ef4444 10%, var(--secondary-background-color));
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.pw-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.pw-diag-body {
+  font-size: 0.76rem;
+  color: color-mix(in srgb, var(--text-color) 85%, transparent);
+  line-height: 1.4;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
@@ -487,6 +677,8 @@ def brand_header_html(
     *,
     connected: bool = False,
     n_active: int = 0,
+    dataset: str = "",
+    gpu_summary: str = "",
 ) -> str:
     """Render the compact workbench brand header bar.
 
@@ -500,6 +692,10 @@ def brand_header_html(
         Whether an SSH connection is currently active.
     n_active : int, optional
         Number of active/running jobs to highlight in a badge.
+    dataset : str, optional
+        Input dataset path or name to display as a chip.
+    gpu_summary : str, optional
+        Compact cluster GPU capacity summary to display as a chip.
 
     Returns
     -------
@@ -517,6 +713,17 @@ def brand_header_html(
     )
     parts = [p for p in (target, wf_dir) if p]
     subtitle = " · ".join(parts) if parts else "Bioimaging HPC workbench"
+    ds_name = dataset.strip().rstrip("/").rsplit("/", 1)[-1] if dataset else ""
+    dataset_chip = (
+        f'<span class="pw-chip pw-chip-neutral pw-num">{_esc(ds_name)}</span>'
+        if ds_name
+        else ""
+    )
+    gpu_chip = (
+        f'<span class="pw-chip pw-chip-info pw-num">{_esc(gpu_summary)}</span>'
+        if gpu_summary
+        else ""
+    )
     status_chip = (
         f'<span class="pw-chip pw-chip-ok">{_svg_check(11)}Connected</span>'
         if connected
@@ -538,7 +745,8 @@ def brand_header_html(
         f'<p class="pw-subtitle">{_esc(subtitle)}</p>'
         "</div>"
         "</div>"
-        f'<div class="pw-header-badges">{active_chip}{status_chip}</div>'
+        f'<div class="pw-header-badges">{dataset_chip}{gpu_chip}'
+        f"{active_chip}{status_chip}</div>"
         "</div>"
     )
 
@@ -1075,3 +1283,376 @@ def filter_log_lines(
         kept.append(line)
 
     return "\n".join(kept), counts
+
+
+def layer_stack_html(segs: list[dict[str, Any]]) -> str:
+    """Render a Napari-style stack of configured segmentation layers.
+
+    Parameters
+    ----------
+    segs : list of dict
+        Segmentation dicts from the Configure form.
+
+    Returns
+    -------
+    str
+        HTML layer stack safe for `st.html`.
+    """
+    if not segs:
+        return ""
+    rows: list[str] = []
+    for idx, seg in enumerate(segs):
+        label = str(seg.get("label_name") or f"seg_{idx}")
+        method = str(seg.get("method") or "cellpose")
+        ch = int(seg.get("channel") or 0)
+        color = _CHANNEL_COLORS[ch % len(_CHANNEL_COLORS)]
+        if method == "cellpose":
+            diam = seg.get("cp_diameter")
+            dim = "3D" if seg.get("cp_do_3d", True) else "2D"
+            detail = (
+                f"diam {float(diam):g} px · {dim}"
+                if diam not in (None, "", 0, 0.0)
+                else f"auto · {dim}"
+            )
+        elif method == "dog":
+            lo = seg.get("dog_low_sigma", 1.0)
+            hi = seg.get("dog_high_sigma", 3.0)
+            detail = f"σ {float(lo):g}→{float(hi):g}"
+        elif method in ("plantseg", "watershed"):
+            detail = f"stitch {seg.get('stitch', 'iou')}"
+        else:
+            detail = method
+        rows.append(
+            '<div class="pw-layer-row">'
+            '<div class="pw-layer-main">'
+            f'<span class="pw-layer-dot" style="background:{color};"></span>'
+            f'<span class="pw-layer-name">{_esc(label)}</span>'
+            "</div>"
+            '<div class="pw-layer-meta">'
+            f"<span>ch {ch}</span>"
+            f'<span class="pw-chip pw-chip-neutral" '
+            f'style="padding:0.1rem 0.4rem;font-size:0.68rem;">'
+            f"{_esc(method)}</span>"
+            f"<span>{_esc(detail)}</span>"
+            "</div>"
+            "</div>"
+        )
+    return '<div class="pw-layer-stack" role="list">' + "".join(rows) + "</div>"
+
+
+def tile_occupancy_grid_html(
+    plans: list[dict[str, Any]],
+    *,
+    empty_threshold: float | None = None,
+    skip_empty: bool = True,
+) -> str:
+    """Render a visual tile occupancy map from `check.py` plan stats.
+
+    Parameters
+    ----------
+    plans : list of dict
+        Plan dicts from `check.py`.
+    empty_threshold : float or None, optional
+        Configured `empty_threshold` (None means automatic Otsu).
+    skip_empty : bool, optional
+        Whether empty-tile skipping is enabled (default True).
+
+    Returns
+    -------
+    str
+        HTML card safe for `st.html`, or `""` when *plans* lacks grid/tiles.
+    """
+    if not plans:
+        return ""
+    first = plans[0]
+    grid = first.get("grid")
+    total = int(first.get("tiles") or 0)
+    if not grid or total <= 0:
+        return ""
+    if len(grid) >= 2:
+        ny, nx = max(1, int(grid[-2])), max(1, int(grid[-1]))
+    else:
+        ny, nx = 1, max(1, int(grid[0]))
+    cols = min(12, nx)
+    rows = min(8, ny)
+    n_cells = rows * cols
+    sig_raw = first.get("tiles_with_signal")
+    if skip_empty and sig_raw is not None:
+        sig = max(0, min(total, int(sig_raw)))
+    else:
+        sig = total
+    active_cells = round(n_cells * sig / total) if total else 0
+    # Place active cells clustered near the center to mimic a specimen footprint.
+    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
+    order = sorted(
+        range(n_cells),
+        key=lambda i: ((i // cols - cy) ** 2 + (i % cols - cx) ** 2, i),
+    )
+    active_set = set(order[:active_cells])
+    cells = [
+        '<div class="pw-occ-cell pw-occ-sig"></div>'
+        if i in active_set
+        else '<div class="pw-occ-cell pw-occ-empty"></div>'
+        for i in range(n_cells)
+    ]
+    if not skip_empty:
+        pill_cls, pill_txt = "pw-chip-neutral", "skip_empty off"
+    elif empty_threshold is None:
+        pill_cls, pill_txt = "pw-chip-info", "Otsu (auto)"
+    else:
+        pill_cls, pill_txt = "pw-chip-info", f"thr {empty_threshold:g}"
+    skipped = max(0, total - sig)
+    pct = round(100 * skipped / total) if total else 0
+    return (
+        '<div class="pw-occ-card">'
+        '<div class="pw-occ-head">'
+        "<strong>Tile occupancy map</strong>"
+        f'<span class="pw-chip {pill_cls} pw-num">{_esc(pill_txt)}</span>'
+        "</div>"
+        f'<div class="pw-occ-grid" '
+        f'style="grid-template-columns:repeat({cols}, minmax(0, 1fr));">'
+        + "".join(cells)
+        + "</div>"
+        '<div class="pw-occ-foot">'
+        f"<span>{sig:,} / {total:,} signal tiles</span>"
+        f"<span>{skipped:,} skipped ({pct}% GPU saved)</span>"
+        "</div>"
+        "</div>"
+    )
+
+
+def slurm_guardrail_html(
+    problems: list[str],
+    info: dict[str, Any] | None,
+    fixes: dict[str, str] | None = None,
+) -> str:
+    """Render a compact `sacctmgr` MaxWall / QOS guardrail status banner.
+
+    Parameters
+    ----------
+    problems : list of str
+        Output of `launcher_core.resource_problems`.
+    info : dict or None
+        Cluster info dict; returns `""` when None.
+    fixes : dict of str to str, optional
+        Suggested `{rule: new_qos}` replacements.
+
+    Returns
+    -------
+    str
+        HTML banner safe for `st.html`.
+    """
+    if info is None:
+        return ""
+    if not problems:
+        return (
+            '<div class="pw-guardrail pw-chip-ok" role="status">'
+            f"<span>{_svg_check(12)} sacctmgr MaxWall guardrail: all "
+            "partitions, QOS, GPUs and runtimes fit your account.</span>"
+            "</div>"
+        )
+    fix_hint = ""
+    if fixes:
+        pairs = ", ".join(f"{r} → {q}" for r, q in sorted(fixes.items()))
+        fix_hint = f"<span>Suggested: {_esc(pairs)}</span>"
+    return (
+        '<div class="pw-guardrail pw-chip-err" role="alert">'
+        f"<span>{_svg_alert(12)} {len(problems)} SLURM limit issue(s) "
+        "detected</span>"
+        f"{fix_hint}"
+        "</div>"
+    )
+
+
+def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
+    """Render up to 4 recent runs as a compact selection summary strip.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        Registry job entries (newest first).
+    selected_idx : int, optional
+        Index of the currently selected job (default 0).
+
+    Returns
+    -------
+    str
+        HTML card grid safe for `st.html`, or `""` when *jobs* is empty.
+    """
+    if not jobs:
+        return ""
+    indices = list(range(min(4, len(jobs))))
+    if 0 <= selected_idx < len(jobs) and selected_idx not in indices:
+        indices[-1] = selected_idx
+    cards: list[str] = []
+    for idx in indices:
+        job = jobs[idx]
+        active = " pw-job-card-active" if idx == selected_idx else ""
+        kind = str(job.get("kind") or "run")
+        started = str(job.get("started") or "")
+        mode = str(job.get("mode") or "")
+        cards.append(
+            f'<div class="pw-job-card{active}">'
+            f'<div class="pw-job-card-name">{_esc(job.get("name", "job"))}</div>'
+            '<div class="pw-job-card-meta">'
+            f'<span class="pw-chip pw-chip-neutral" '
+            f'style="padding:0.08rem 0.4rem;font-size:0.68rem;">'
+            f"{_esc(kind)}</span>"
+            f"<span>{_esc(started or mode)}</span>"
+            "</div>"
+            "</div>"
+        )
+    return '<div class="pw-job-cards">' + "".join(cards) + "</div>"
+
+
+def failure_diagnostic_html(
+    failed: list[dict[str, Any]], advice: list[str]
+) -> str:
+    """Render a compact diagnostic summary card for failed steps or OOM hints.
+
+    Parameters
+    ----------
+    failed : list of dict
+        Failed step entries (`step`, `error`, `hint`).
+    advice : list of str
+        Memory advice lines from `memory_advice`.
+
+    Returns
+    -------
+    str
+        HTML diagnostic banner safe for `st.html`, or `""` when empty.
+    """
+    if not failed and not advice:
+        return ""
+    blob = " ".join(
+        [str(f.get("error") or "") for f in failed] + list(advice)
+    ).lower()
+    if "out of memory" in blob or "oom" in blob:
+        title, badge = "OOM / Memory Limit", "memory"
+    elif "lockexception" in blob or "cannot be locked" in blob:
+        title, badge = "Snakemake Lock", "lock"
+    else:
+        title, badge = "Step Failure", f"{len(failed)} step(s)"
+    details: list[str] = []
+    for item in failed[:2]:
+        step = _esc(item.get("step") or "step")
+        err = _esc(str(item.get("error") or "")[:140])
+        details.append(f"<strong>{step}</strong>: {err}")
+    if not details and advice:
+        details.append(_esc(str(advice[0])[:180].replace("**", "")))
+    return (
+        '<div class="pw-diag-card" role="alert">'
+        '<div class="pw-diag-head">'
+        f"<span>{_svg_alert(13)} {_esc(title)}</span>"
+        f'<span class="pw-chip pw-chip-err">{_esc(badge)}</span>'
+        "</div>"
+        f'<div class="pw-diag-body">{"<br/>".join(details)}</div>'
+        "</div>"
+    )
+
+
+def composite_channel_image(
+    pictures: list[bytes],
+    *,
+    diameter_px: float | None = None,
+    overlap_px: float | None = None,
+    voxel_xy_um: float | None = None,
+) -> bytes:
+    """Blend grayscale channel PNGs into a fluorescence composite PNG.
+
+    Parameters
+    ----------
+    pictures : list of bytes
+        Grayscale PNG bytes, one per channel (up to 4).
+    diameter_px : float or None, optional
+        Calibrated Cellpose/object diameter circle to draw (top-left overlay).
+    overlap_px : float or None, optional
+        Calibrated tile overlap halo width to draw around the diameter circle.
+    voxel_xy_um : float or None, optional
+        Lateral pixel size in µm for drawing a bottom-left scale bar.
+
+    Returns
+    -------
+    bytes
+        RGB PNG bytes.
+    """
+    import io
+
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    tints = (
+        (56, 189, 248),
+        (52, 211, 153),
+        (251, 191, 36),
+        (251, 113, 133),
+    )
+    decoded = [
+        np.asarray(Image.open(io.BytesIO(p)).convert("L"), dtype=np.float32)
+        / 255.0
+        for p in pictures[:4]
+    ]
+    if not decoded:
+        raise ValueError("pictures must not be empty")
+    h, w = decoded[0].shape
+    canvas = np.zeros((h, w, 3), dtype=np.float32)
+    canvas[..., 0] = 4.0
+    canvas[..., 1] = 8.0
+    canvas[..., 2] = 18.0
+    for idx, arr in enumerate(decoded):
+        if arr.shape != (h, w):
+            arr = (
+                np.asarray(
+                    Image.fromarray((arr * 255).astype(np.uint8)).resize(
+                        (w, h)
+                    ),
+                    dtype=np.float32,
+                )
+                / 255.0
+            )
+        r, g, b = tints[idx % len(tints)]
+        canvas[..., 0] += arr * r
+        canvas[..., 1] += arr * g
+        canvas[..., 2] += arr * b
+    img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
+    draw = ImageDraw.Draw(img)
+
+    if (diameter_px and diameter_px > 0) or (overlap_px and overlap_px > 0):
+        diam = float(diameter_px or 0.0)
+        ov = float(overlap_px or 0.0)
+        max_r = max(8.0, min(w, h) * 0.18)
+        d_r = min(diam / 2.0, max_r) if diam > 0 else 0.0
+        o_r = min(d_r + ov, max_r * 1.45) if ov > 0 else 0.0
+        cx = int(max(o_r, d_r, 12) + 12)
+        cy = int(max(o_r, d_r, 12) + 12)
+        if o_r > 0:
+            draw.ellipse(
+                [cx - o_r, cy - o_r, cx + o_r, cy + o_r],
+                outline=(244, 63, 94),
+                width=2,
+            )
+        if d_r > 0:
+            draw.ellipse(
+                [cx - d_r, cy - d_r, cx + d_r, cy + d_r],
+                outline=(56, 189, 248),
+                width=2,
+            )
+
+    if voxel_xy_um and voxel_xy_um > 0:
+        target_um = None
+        for cand in (10, 25, 50, 100, 250):
+            px = cand / voxel_xy_um
+            if w * 0.08 <= px <= w * 0.30:
+                target_um = cand
+                break
+        if target_um is not None:
+            bar_px = max(16, int(round(target_um / voxel_xy_um)))
+            x0, y0 = 14, h - 18
+            draw.rectangle([x0, y0, x0 + bar_px, y0 + 3], fill=(248, 250, 252))
+            draw.text(
+                (x0, max(4, y0 - 14)), f"{target_um} um", fill=(248, 250, 252)
+            )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
