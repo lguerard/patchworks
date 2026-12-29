@@ -5816,6 +5816,41 @@ with tab_launch:
                     )
 
 
+def _pick_job(name: str) -> None:
+    """A card's click: show that run (the `job` list follows).
+
+    Parameters
+    ----------
+    name : str
+        The run's name.
+    """
+    st.session_state["job_pick"] = name
+
+
+def job_cards(jobs: list[dict], pick: int) -> None:
+    """The latest runs as cards; a click shows that run.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The runs, newest first.
+    pick : int
+        The one shown.
+    """
+    shown = ui.recent_jobs(len(jobs), pick)
+    for slot, (col, i) in enumerate(zip(st.columns(len(shown)), shown)):
+        with col.container(key=f"pw_job_card_{slot}"):
+            st.html(ui.job_cards_html([jobs[i]], 0 if i == pick else -1))
+            # Laid over the card, unseen (theme_css): its label is what a
+            # screen reader says.
+            st.button(
+                f"Show run {jobs[i]['name']}",
+                key=f"pw_job_pick_{slot}",
+                on_click=_pick_job,
+                args=(jobs[i]["name"],),
+            )
+
+
 with tab_jobs:
     text = read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
     jobs = core.parse_registry(text)
@@ -5827,19 +5862,28 @@ with tab_jobs:
     else:
         with section(":material/monitor_heart: Job"):
             c1, c2, c3 = st.columns([6, 2, 1], vertical_alignment="bottom")
-            pick = c1.selectbox(
-                "job",
-                range(len(jobs)),
-                format_func=lambda i: (
-                    f"{jobs[i]['name']} · {jobs[i].get('kind', '')} · "
-                    f"{jobs[i]['mode']}"
-                ),
-            )
+            # By name, not by place in the list: a launch adds one on top.
+            places = {j["name"]: i for i, j in reversed([*enumerate(jobs)])}
+            if st.session_state.get("newest_job") != jobs[0]["name"]:
+                st.session_state["newest_job"] = jobs[0]["name"]
+                st.session_state.pop("job_pick", None)  # show the new run
+            if st.session_state.get("job_pick") not in places:
+                st.session_state.pop("job_pick", None)  # taken off the list
+            pick = places[
+                c1.selectbox(
+                    "job",
+                    sorted(places, key=places.get),
+                    format_func=lambda name: (
+                        f"{name} · {jobs[places[name]].get('kind', '')} · "
+                        f"{jobs[places[name]]['mode']}"
+                    ),
+                    key="job_pick",
+                    help=HELP["job_pick"],
+                )
+            ]
             auto = c2.toggle("auto-refresh every 15 s", value=True)
             clear_jobs(c3, jobs, text, jobs[pick])
-            cards_html = ui.job_cards_html(jobs, pick)
-            if cards_html:
-                st.html(cards_html)
+            job_cards(jobs, pick)
 
         # Refreshed while the job runs; once it has ended, nothing changes.
         alive_key = f"alive_{jobs[pick]['name']}"

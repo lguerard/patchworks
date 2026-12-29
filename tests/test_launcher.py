@@ -3535,6 +3535,55 @@ def test_active_jobs_and_the_queue():
     assert core.active_jobs([], state) == 0
 
 
+def test_job_cards_pick_the_run():
+    """The cards and the `job` list show the same run, whichever is used."""
+    pytest.importorskip("paramiko")
+    jobs = [_job(name=f"run_{i}", slurm_job=str(i)) for i in range(6)]
+    files = _registry(*jobs)
+    at = _app(
+        _FakeSSH({"squeue": "DONE\n"}, files=files),
+        input="/x.czi",
+        work_dir="/scratch/run",
+    )
+    at.run()
+
+    def cards():
+        """The cards' runs, and the one marked.
+
+        Returns
+        -------
+        tuple
+        """
+        names = [
+            at.button(key=f"pw_job_pick_{i}").label.removeprefix("Show run ")
+            for i in range(4)
+        ]
+        (marked,) = re.findall(
+            r'pw-job-card pw-job-card-active"><div [^>]*>([^<]*)', _html(at)
+        )
+        return names, marked
+
+    assert cards() == (["run_5", "run_4", "run_3", "run_2"], "run_5")
+    at.button(key="pw_job_pick_2").click().run()
+    assert not at.exception
+    assert at.selectbox(key="job_pick").value == "run_3"
+    assert cards()[1] == "run_3"
+    # An older one, from the list: it takes the last card.
+    at.selectbox(key="job_pick").set_value("run_0").run()
+    assert cards() == (["run_5", "run_4", "run_3", "run_0"], "run_0")
+    assert at.selectbox(key="job_pick").proto.help
+    # Taken off the list: the newest again.
+    path = f"{WF}/{core.REGISTRY}"
+    files[path] = _registry(*jobs[1:])[path]
+    at.run()
+    assert not at.exception and cards()[1] == "run_5"
+    # A new launch is shown, whatever was picked before.
+    at.selectbox(key="job_pick").set_value("run_2").run()
+    files[path] = _registry(*jobs[1:], _job(name="run_6"))[path]
+    at.run()
+    assert cards()[1] == "run_6"
+
+
 def test_memory_to_ask_for_after_running_out():
     def step(rule, state, *mems, ran_out=()):
         """A step tried once per memory of *mems*.

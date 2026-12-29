@@ -636,6 +636,39 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   gap: 0.24rem;
 }
 
+/* The whole card is the button: it lies over it, unseen, so clicks, the
+   keyboard and screen readers all reach a real one. */
+[class*="st-key-pw_job_card_"] {
+  position: relative;
+}
+
+[class*="st-key-pw_job_card_"] .pw-job-cards {
+  margin: 0;
+}
+
+[class*="st-key-pw_job_pick_"] {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 0;
+  z-index: 1;
+}
+
+[class*="st-key-pw_job_pick_"] * {
+  height: 100%;
+  width: 100%;
+}
+
+[class*="st-key-pw_job_card_"]:hover .pw-job-card {
+  border-color: color-mix(in srgb, var(--primary-color) 60%, transparent);
+}
+
+[class*="st-key-pw_job_card_"]:focus-within .pw-job-card {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
 .pw-job-card-active {
   border-color: var(--primary-color);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-color) 40%, transparent);
@@ -1606,6 +1639,29 @@ def slurm_guardrail_html(
     )
 
 
+def recent_jobs(n_jobs: int, selected_idx: int = 0, limit: int = 4) -> list:
+    """Which jobs get a card: the newest, and the selected one if older.
+
+    Parameters
+    ----------
+    n_jobs : int
+        How many jobs there are, newest first.
+    selected_idx : int, optional
+        Index of the selected one (default 0).
+    limit : int, optional
+        The most cards (default 4).
+
+    Returns
+    -------
+    list of int
+        Indices.
+    """
+    indices = list(range(min(limit, n_jobs)))
+    if 0 <= selected_idx < n_jobs and selected_idx not in indices:
+        indices[-1] = selected_idx
+    return indices
+
+
 def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     """Render up to 4 recent runs as a compact selection summary strip.
 
@@ -1614,7 +1670,7 @@ def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     jobs : list of dict
         Registry job entries (newest first).
     selected_idx : int, optional
-        Index of the currently selected job (default 0).
+        Index of the currently selected job (default 0); -1 for none.
 
     Returns
     -------
@@ -1623,11 +1679,8 @@ def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     """
     if not jobs:
         return ""
-    indices = list(range(min(4, len(jobs))))
-    if 0 <= selected_idx < len(jobs) and selected_idx not in indices:
-        indices[-1] = selected_idx
     cards: list[str] = []
-    for idx in indices:
+    for idx in recent_jobs(len(jobs), selected_idx):
         job = jobs[idx]
         active = " pw-job-card-active" if idx == selected_idx else ""
         kind = str(job.get("kind") or "run")
