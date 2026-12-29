@@ -1574,7 +1574,9 @@ def zoom_region(zoom: int, x_pct: float, y_pct: float) -> tuple:
     return (y0, y1, x0, x1)
 
 
-def picture_scale(shape: list[int], region, width: int) -> float:
+def picture_scale(
+    shape: list[int], region, size: tuple[int, int]
+) -> tuple[float, float]:
     """Picture pixels per full-resolution image pixel of a zoomed region.
 
     A region is drawn from the pyramid level that fits it, so one picture
@@ -1584,19 +1586,76 @@ def picture_scale(shape: list[int], region, width: int) -> float:
     Parameters
     ----------
     shape : list of int
-        The full-resolution image's shape, x last.
+        The full-resolution image's shape, y and x last.
     region : tuple of float
         `(y0, y1, x0, x1)`, in fractions.
-    width : int
-        The picture's width, in pixels.
+    size : tuple of int
+        The picture's `(height, width)`, in pixels.
 
     Returns
     -------
-    float
-        1.0 when the region is drawn at full resolution.
+    tuple of float
+        In y and x: 1.0 when the region is drawn at full resolution.
     """
-    across = (region[3] - region[2]) * int(shape[-1])
-    return width / across if across > 0 else 1.0
+    spans = (region[1] - region[0], region[3] - region[2])
+    scale = [
+        drawn / (span * int(n)) if span * int(n) > 0 else 1.0
+        for drawn, span, n in zip(size, spans, shape[-2:])
+    ]
+    return scale[0], scale[1]
+
+
+def level_factor(
+    info: dict[str, Any], level: int
+) -> tuple[tuple[float, float] | None, bool]:
+    """How many full-resolution pixels one pixel of *level* spans, in y, x.
+
+    The diameter and the overlap are in the pixels of the level segmented.
+
+    Parameters
+    ----------
+    info : dict
+        `scripts/channels.py`'s report.
+    level : int
+        The pyramid level segmented.
+
+    Returns
+    -------
+    tuple
+        The `(y, x)` factors, None when the image has no such level; and
+        whether they come from the image's own levels. An older workflow
+        on the cluster does not report those: each level is then taken as
+        half the one before in y and x, as patchworks writes them.
+    """
+    shapes = info.get("level_shapes")
+    if not shapes:
+        return (2.0**level, 2.0**level), level == 0
+    if level >= len(shapes):
+        return None, True
+    fy, fx = (n / max(1, m) for n, m in zip(shapes[0][-2:], shapes[level][-2:]))
+    return (fy, fx), True
+
+
+def overlap_yx(text: Any) -> tuple[float, float] | None:
+    """The form's *overlap* in y and x.
+
+    Parameters
+    ----------
+    text : object
+        `80`, `[20, 80, 80]` (the last two are y and x), `auto` or blank.
+
+    Returns
+    -------
+    tuple of float or None
+        None when it is not known yet, or not written as one of those.
+    """
+    try:
+        value = yaml.safe_load(str("" if text is None else text))
+        sizes = value if isinstance(value, list) else [value, value]
+        y, x = (float(v) for v in sizes[-2:])
+    except (TypeError, ValueError, yaml.YAMLError):
+        return None
+    return (y, x) if y > 0 and x > 0 else None
 
 
 # The pretrained models the cluster's Cellpose accepts (v3: cyto3, nuclei

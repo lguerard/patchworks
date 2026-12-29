@@ -1498,22 +1498,25 @@ def channels_view(work_dir: str) -> None:
         ]
         if composite and z_pics:
             diam_val = st.session_state.get(f"{prefix}cpd")
-            ov_raw = str(st.session_state.get(f"{prefix}ov", "")).strip()
-            try:
-                ov_val = float(ov_raw) if ov_raw and ov_raw != "auto" else None
-            except ValueError:
-                ov_val = None
+            overlap = core.overlap_yx(st.session_state.get(f"{prefix}ov"))
+            # Both in the pixels of the level segmented (one for the run).
+            level = int(st.session_state.get("level") or 0)
+            factor, measured = core.level_factor(info, level)
             vox = info.get("voxel_um") or {}
             vox_xy = vox.get("x") or vox.get("y")
+            fy, fx = factor or (1.0, 1.0)
+            drawn = show_ruler and factor is not None
             z_comp = ui.composite_channel_image(
                 z_pics,
-                diameter_px=float(diam_val)
-                if show_ruler and diam_val
+                diameter_px=(float(diam_val) * fy, float(diam_val) * fx)
+                if drawn and diam_val
                 else None,
-                overlap_px=ov_val if show_ruler else None,
+                overlap_px=(overlap[0] * fy, overlap[1] * fx)
+                if drawn and overlap
+                else None,
                 voxel_xy_um=float(vox_xy) if show_ruler and vox_xy else None,
                 scale=core.picture_scale(
-                    info["shape"], zoomed["region"], ui.picture_width(z_pics[0])
+                    info["shape"], zoomed["region"], ui.picture_size(z_pics[0])
                 ),
             )
             st.image(
@@ -1521,6 +1524,25 @@ def channels_view(work_dir: str) -> None:
                 caption="Composite zoom"
                 + (" (with calibrated ruler)" if show_ruler else ""),
             )
+            if show_ruler and factor is None:
+                st.warning(
+                    f"No diameter nor overlap drawn: the image has no level "
+                    f"{level} (0 to {len(info['level_shapes']) - 1}).",
+                    icon=":material/layers_clear:",
+                )
+            elif show_ruler and level:
+                st.caption(
+                    f"The diameter and the overlap are in pixels of level "
+                    f"{level}, the one segmented: each is "
+                    f"{fy:.3g} × {fx:.3g} of the image's (y × x)."
+                    + (
+                        ""
+                        if measured
+                        else " Assumed, each level half the one before: the "
+                        "workflow on the cluster is too old to say (update "
+                        "it, then **Show** again)."
+                    )
+                )
         cols = st.columns(min(2, max(1, len(zoomed["pictures"]))))
         for c, path in enumerate(zoomed["pictures"]):
             picture = _read_picture(path)

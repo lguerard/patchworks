@@ -82,8 +82,9 @@ def channel_pictures(
     -------
     dict
         `store`, `axes`, `shape`, `channels`, `n_z` (its z planes, at full
-        resolution), `voxel_um`, the `level` read, the `region`, the
-        `z_slice`, and the pictures' paths.
+        resolution), `voxel_um`, `level_shapes` (every pyramid level's
+        shape, for sizes in another level's pixels), the `level` read, the
+        `region`, the `z_slice`, and the pictures' paths.
 
     Raises
     ------
@@ -102,8 +103,12 @@ def channel_pictures(
     ]
     axes = [a["name"] if isinstance(a, dict) else a for a in ms["axes"]]
     n_levels = len(ms["datasets"])
-    full = load_ome_zarr(store, channel=None, level=0)
-    n_z = int(full.shape[axes.index("z")]) if "z" in axes else 1
+    shapes = [
+        [int(n) for n in load_ome_zarr(store, channel=None, level=lvl).shape]
+        for lvl in range(n_levels)
+    ]
+    full = shapes[0]
+    n_z = full[axes.index("z")] if "z" in axes else 1
     if z_slice is not None and not 0 <= z_slice < n_z:
         raise ValueError(
             f"there is no z plane {z_slice}: this image has {n_z} "
@@ -116,8 +121,7 @@ def channel_pictures(
     )
     level = n_levels - 1
     for lvl in range(n_levels):
-        arr = load_ome_zarr(store, channel=None, level=lvl)
-        drawn = [n * f for n, f in zip(arr.shape[-2:], span)]
+        drawn = [n * f for n, f in zip(shapes[lvl][-2:], span)]
         if max(drawn) <= MAX_SIDE:
             level = lvl
             break
@@ -153,7 +157,8 @@ def channel_pictures(
     return {
         "store": store,
         "axes": "".join(axes),
-        "shape": [int(n) for n in full.shape],
+        "shape": full,
+        "level_shapes": shapes,
         "channels": int(arr.shape[0]),
         "n_z": n_z,
         "voxel_um": read_pixel_size(store, level=0),

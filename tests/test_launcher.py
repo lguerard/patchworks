@@ -4002,9 +4002,19 @@ def test_an_older_channels_script_refuses_the_plane():
     assert _captions(at) == ["channel 0", "channel 1"]
 
 
-def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
-    """Its diameter and overlap, at the picture's scale; and the choice
-    survives its segmentation being removed."""
+def _spy_ruler(monkeypatch) -> list[dict]:
+    """Keep what each composite picture's ruler is given.
+
+    Parameters
+    ----------
+    monkeypatch : fixture
+        pytest's.
+
+    Returns
+    -------
+    list of dict
+        Filled as the app runs.
+    """
     import ui_style as ui
 
     drawn = []
@@ -4028,6 +4038,13 @@ def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
         return real(pictures, **kwargs)
 
     monkeypatch.setattr(ui, "composite_channel_image", spy)
+    return drawn
+
+
+def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
+    """Its diameter and overlap, at the picture's scale; and the choice
+    survives its segmentation being removed."""
+    drawn = _spy_ruler(monkeypatch)
     _, at = _channels_app(
         run_kind=core.RUN_KINDS[1], n_segs=3, s0_cpd=30.0, s2_cpd=80.0
     )
@@ -4043,15 +4060,17 @@ def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
         c for c in at.checkbox if c.label == "Composite fluorescence view"
     ).check().run()
     at.button(key="zoom_channels").click().run()
-    assert drawn[-1]["diameter_px"] == 30.0 and drawn[-1]["overlap_px"] is None
+    assert drawn[-1]["diameter_px"] == (30, 30)
+    assert drawn[-1]["overlap_px"] is None
     next(s for s in at.selectbox if s.label == "ruler for").set_value(2).run()
     assert not at.exception
-    assert drawn[-1]["diameter_px"] == 80.0 and drawn[-1]["overlap_px"] == 12
-    assert drawn[-1]["scale"] == 1.0
+    assert drawn[-1]["diameter_px"] == (80, 80)
+    assert drawn[-1]["overlap_px"] == (12, 12)
+    assert drawn[-1]["scale"] == (1.0, 1.0)
     at.number_input(key="n_segs").set_value(2).run()
     assert not at.exception
     assert next(s for s in at.selectbox if s.label == "ruler for").value == 0
-    assert drawn[-1]["diameter_px"] == 30.0
+    assert drawn[-1]["diameter_px"] == (30, 30)
     # One segmentation: nothing to pick.
     at.button_group[0].set_value(core.RUN_KINDS[0]).run()
     assert not at.exception
@@ -4068,8 +4087,14 @@ def test_the_ruler_is_drawn_at_the_pictures_scale():
     import ui_style as ui
 
     region = (0.25, 0.75, 0.25, 0.75)
-    assert core.picture_scale([2, 40, 2048, 2048], region, 1024) == 1.0
-    assert core.picture_scale([2, 40, 2048, 2048], region, 256) == 0.25
+    assert core.picture_scale([2, 40, 2048, 2048], region, (1024, 1024)) == (
+        1.0,
+        1.0,
+    )
+    assert core.picture_scale([2, 40, 1024, 2048], region, (512, 256)) == (
+        1.0,
+        0.25,
+    )
 
     def width(diameter, scale):
         """How wide the circle is drawn.
@@ -4100,6 +4125,81 @@ def test_the_ruler_is_drawn_at_the_pictures_scale():
     assert abs(width(60, 1.0) - 60) <= 2
     assert abs(width(240, 0.25) - 60) <= 2
     assert abs(width(300, 1.0) - 300) <= 2  # large: not drawn smaller
+    assert abs(width((60, 240), (1.0, 0.25)) - 60) <= 2  # per axis
+
+
+def test_level_factor():
+    """From the image's own levels, y and x each; else half per level."""
+    info = {"level_shapes": [[2, 40, 1000, 2000], [2, 10, 500, 500]]}
+    assert core.level_factor(info, 0) == ((1.0, 1.0), True)
+    assert core.level_factor(info, 1) == ((2.0, 4.0), True)  # not z's 4
+    assert core.level_factor(info, 2) == (None, True)
+    assert core.level_factor({}, 0) == ((1.0, 1.0), True)
+    assert core.level_factor({}, 2) == ((4.0, 4.0), False)
+
+
+def test_overlap_yx():
+    assert core.overlap_yx("80") == (80, 80)
+    assert core.overlap_yx("[20, 60, 80]") == (60, 80)  # z is not drawn
+    for unknown in ("auto", "", None, "[", "[8]", "0", "[1, 2, x]"):
+        assert core.overlap_yx(unknown) is None, unknown
+
+
+def _zoomed_ruler(at):
+    """Show the composite zoom, with its ruler.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app, its channels shown (:func:`_channels_app`).
+    """
+    next(
+        c for c in at.checkbox if c.label == "Composite fluorescence view"
+    ).check().run()
+    at.button(key="zoom_channels").click().run()
+    assert not at.exception
+
+
+def test_the_ruler_is_in_the_pixels_of_the_level_segmented(monkeypatch):
+    """At level 1, a pixel is 2 of the image's in y, and here 4 in x."""
+    drawn = _spy_ruler(monkeypatch)
+    info = {
+        **CHANNELS_INFO,
+        "level_shapes": [[2, 40, 2048, 2048], [2, 40, 1024, 512]],
+    }
+    _, at = _channels_app(
+        info,
+        run_kind=core.RUN_KINDS[1],
+        n_segs=2,
+        s0_cpd=30.0,
+        s1_cpd=50.0,
+        level=1,
+    )
+    at.text_input(key="s1_ov").set_value("[5, 10, 20]").run()
+    _zoomed_ruler(at)
+    assert drawn[-1]["diameter_px"] == (60, 120)
+    assert drawn[-1]["voxel_xy_um"] == 0.1  # the image's own, as the scale
+    next(s for s in at.selectbox if s.label == "ruler for").set_value(1).run()
+    assert drawn[-1]["diameter_px"] == (100, 200)
+    assert drawn[-1]["overlap_px"] == (20, 80)
+    (said,) = [c.value for c in at.caption if "pixels of level 1" in c.value]
+    assert "2 × 4" in said and "Assumed" not in said
+    at.number_input(key="level").set_value(0).run()
+    assert drawn[-1]["diameter_px"] == (50, 50)
+    assert not [c for c in at.caption if "pixels of level" in c.value]
+    at.number_input(key="level").set_value(2).run()  # the image has two
+    assert not at.exception
+    assert drawn[-1]["diameter_px"] is None
+    assert any("the image has no level 2" in w.value for w in at.warning)
+
+
+def test_the_ruler_with_an_older_cluster(monkeypatch):
+    """Its report has no level's shape: half per level, and it says so."""
+    drawn = _spy_ruler(monkeypatch)
+    _, at = _channels_app(cpd=30.0, level=2)
+    _zoomed_ruler(at)
+    assert drawn[-1]["diameter_px"] == (120, 120)
+    assert any("4 × 4" in c.value and "Assumed" in c.value for c in at.caption)
 
 
 def test_occupancy_map_shows_where_the_signal_is():

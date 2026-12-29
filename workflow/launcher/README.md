@@ -77,7 +77,8 @@ setting does, its usual values and an example (the texts are in
      maximum over z, or one z plane: `scripts/channels.py --z-slice`), a
      zoom into any region, the voxel size; a *composite fluorescence view*
      and, on the zoom, a *calibrated ruler* with the diameter and overlap
-     of the segmentation picked, at the picture's scale.
+     of the segmentation picked (in pixels of the `level` segmented), at
+     the picture's scale.
    - Shared settings (input, work_dir, conversion, compression, tiling, GPU,
      merge/pyramid) are entered once.
    - Each segmentation gets its own label name, channel, method (cellpose,

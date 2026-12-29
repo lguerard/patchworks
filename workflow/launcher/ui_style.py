@@ -1828,8 +1828,8 @@ def failure_diagnostic_html(
     )
 
 
-def picture_width(picture: bytes) -> int:
-    """A picture's width.
+def picture_size(picture: bytes) -> tuple[int, int]:
+    """A picture's size.
 
     Parameters
     ----------
@@ -1838,24 +1838,41 @@ def picture_width(picture: bytes) -> int:
 
     Returns
     -------
-    int
-        In pixels.
+    tuple of int
+        Its `(height, width)`, in pixels.
     """
     import io
 
     from PIL import Image
 
     with Image.open(io.BytesIO(picture)) as image:
-        return image.width
+        return image.height, image.width
+
+
+def _yx(value: Any) -> tuple[float, float]:
+    """A size given once, or per axis, per axis.
+
+    Parameters
+    ----------
+    value : float, tuple of float or None
+        One number for y and x, `(y, x)`, or None for 0.
+
+    Returns
+    -------
+    tuple of float
+        `(y, x)`.
+    """
+    y, x = value if isinstance(value, (tuple, list)) else (value, value)
+    return float(y or 0.0), float(x or 0.0)
 
 
 def composite_channel_image(
     pictures: list[bytes],
     *,
-    diameter_px: float | None = None,
-    overlap_px: float | None = None,
+    diameter_px: float | tuple[float, float] | None = None,
+    overlap_px: float | tuple[float, float] | None = None,
     voxel_xy_um: float | None = None,
-    scale: float = 1.0,
+    scale: float | tuple[float, float] = 1.0,
 ) -> bytes:
     """Blend grayscale channel PNGs into a fluorescence composite PNG.
 
@@ -1863,16 +1880,20 @@ def composite_channel_image(
     ----------
     pictures : list of bytes
         Grayscale PNG bytes, one per channel (up to 4).
-    diameter_px : float or None, optional
-        Calibrated Cellpose/object diameter circle to draw (top-left overlay).
-    overlap_px : float or None, optional
-        Calibrated tile overlap halo width to draw around the diameter circle.
+    diameter_px : float, tuple of float or None, optional
+        Calibrated Cellpose/object diameter circle to draw (top-left overlay),
+        in full-resolution pixels: one number, or `(y, x)` when a pyramid
+        level is not reduced alike in both.
+    overlap_px : float, tuple of float or None, optional
+        Calibrated tile overlap halo width to draw around the diameter circle,
+        in the same pixels.
     voxel_xy_um : float or None, optional
         Lateral pixel size in µm for drawing a bottom-left scale bar.
-    scale : float, optional
-        Picture pixels per image pixel (default 1.0): the diameter, the
-        overlap and the voxel size are the image's, and a picture drawn
-        from a coarser pyramid level has fewer pixels.
+    scale : float or tuple of float, optional
+        Picture pixels per image pixel, or `(y, x)` (default 1.0): the
+        diameter, the overlap and the voxel size are the full-resolution
+        image's, and a picture drawn from a coarser pyramid level has fewer
+        pixels.
 
     Returns
     -------
@@ -1920,31 +1941,35 @@ def composite_channel_image(
     img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
     draw = ImageDraw.Draw(img)
 
-    if (diameter_px and diameter_px > 0) or (overlap_px and overlap_px > 0):
-        d_r = float(diameter_px or 0.0) * scale / 2.0
-        ov = float(overlap_px or 0.0) * scale
-        o_r = d_r + ov if ov > 0 else 0.0
+    s_y, s_x = _yx(scale)
+    d_y, d_x = _yx(diameter_px)
+    ov_y, ov_x = _yx(overlap_px)
+    # Half-axes: an ellipse if the picture's pixels are not square.
+    r_y, r_x = d_y * s_y / 2.0, d_x * s_x / 2.0
+    o_y, o_x = r_y + ov_y * s_y, r_x + ov_x * s_x
+    halo = ov_y > 0 and ov_x > 0
+    if halo or r_x > 0:
         # In the corner, or centred once it would not fit there: always at
         # its true size, cut by the picture's edge if it must be.
-        margin = max(o_r, d_r, 12) + 12
-        cx = int(margin if 2 * margin <= w else w / 2)
-        cy = int(margin if 2 * margin <= h else h / 2)
-        if o_r > 0:
+        m_y, m_x = max(o_y, r_y, 12) + 12, max(o_x, r_x, 12) + 12
+        cx = int(m_x if 2 * m_x <= w else w / 2)
+        cy = int(m_y if 2 * m_y <= h else h / 2)
+        if halo:
             draw.ellipse(
-                [cx - o_r, cy - o_r, cx + o_r, cy + o_r],
+                [cx - o_x, cy - o_y, cx + o_x, cy + o_y],
                 outline=(244, 63, 94),
                 width=2,
             )
-        if d_r > 0:
+        if r_x > 0:
             draw.ellipse(
-                [cx - d_r, cy - d_r, cx + d_r, cy + d_r],
+                [cx - r_x, cy - r_y, cx + r_x, cy + r_y],
                 outline=(56, 189, 248),
                 width=2,
             )
 
     if voxel_xy_um and voxel_xy_um > 0:
         target_um = None
-        um_per_px = voxel_xy_um / scale
+        um_per_px = voxel_xy_um / s_x
         for cand in (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000):
             px = cand / um_per_px
             if w * 0.08 <= px <= w * 0.30:

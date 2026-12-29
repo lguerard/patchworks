@@ -142,8 +142,8 @@ and gives the voxel size, to pick the channels and a diameter by:
   z chosen above.
 - *Composite fluorescence view* blends the channels in false color. On the
   zoom, the *Calibrated ruler* draws the Cellpose diameter (blue circle),
-  the tile overlap around it (red circle, when `overlap` is a number of
-  pixels) and a scale bar. With several segmentations, *ruler for* picks
+  the tile overlap around it (red circle, unless `overlap` is `auto`)
+  and a scale bar. Both sizes are in pixels of the *level* segmented. With several segmentations, *ruler for* picks
   whose diameter and overlap.
 
 ### When a run fails

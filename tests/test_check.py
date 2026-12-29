@@ -540,6 +540,7 @@ def test_channel_pictures_of_a_z_plane(tmp_path, monkeypatch, capsys):
     path = _config(tmp_path)
     mip = _channels_json(monkeypatch, capsys, path)
     assert mip["n_z"] == 8 and mip["z_slice"] is None
+    assert mip["level_shapes"] == [mip["shape"]]  # one level
     assert mip["pictures"][0].endswith("/channel_0.png")
     assert mip == _channels_json(monkeypatch, capsys, path, "--z-slice", "mip")
 
@@ -608,6 +609,7 @@ def test_a_z_plane_of_a_level_with_fewer_planes(tmp_path, monkeypatch):
     for z in range(8):
         info = channels.channel_pictures(str(store), tmp_path / "p", None, z)
         assert info["level"] == 1 and info["n_z"] == 8
+        assert info["level_shapes"] == [[1, 8, 64, 64], [1, 4, 32, 32]]
         seen.append(Image.open(info["pictures"][0]).getextrema()[1] == 255)
     assert seen == [False] * 6 + [True] * 2
 
