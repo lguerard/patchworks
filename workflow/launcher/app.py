@@ -5342,7 +5342,7 @@ with tab_config:
         ):
             st.html(ui.layer_stack_html(segs))
             st.html(
-                ui.pipeline_dag_svg(
+                ui.pipeline_dag_html(
                     shared,
                     segs,
                     relations,

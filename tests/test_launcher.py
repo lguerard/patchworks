@@ -3069,7 +3069,7 @@ def test_ui_style_capacity_dag_preflight_and_kpis():
     assert cap.index("a100") < cap.index("cpu")
     assert "8 / 16 idle" in cap
 
-    dag_single = ui.pipeline_dag_svg(
+    dag_single = ui.pipeline_dag_html(
         {"level": 1},
         [{"label_name": "cell<1>", "method": "cellpose", "channel": 0}],
         [],
@@ -3080,7 +3080,7 @@ def test_ui_style_capacity_dag_preflight_and_kpis():
     assert "cell<1>" not in dag_single
     assert "labels" in dag_single
 
-    dag_multi = ui.pipeline_dag_svg(
+    dag_multi = ui.pipeline_dag_html(
         {"level": 0},
         [
             {"label_name": "nuclei", "method": "cellpose", "channel": 0},
@@ -4172,3 +4172,70 @@ def test_the_theme_defines_the_colors_it_uses():
     assert used and not {v for v in used if f"  {v}: " not in css}
     assert "--primary-color: #22C55E;" in css
     assert "red;}" not in ui.theme_css("red;} body {")
+
+
+def test_no_html_component_is_an_svg():
+    """`st.html` removes `<svg>` in the browser: nothing may rely on one."""
+    import inspect
+
+    import ui_style as ui
+
+    long = "a very <long> label name"
+    segs = [
+        {"label_name": long, "method": "cellpose", "channel": 0},
+        {"label_name": "cilia", "method": "dog", "channel": 2},
+    ]
+    failed = [{"step": "merge", "error": "boom"}]
+    info = {"partitions": {"cpu": {"cpus": 2, "idle_cpus": 1, "gres": []}}}
+    plan = {"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 5}
+    done = {
+        "label_name": "a",
+        "seams": {"x": {"seam_rate": 0.2, "interior_rate": 0.1}},
+    }
+    job = {"name": "run_1", "mode": "SLURM job", "kind": "multi"}
+    made = {
+        "theme_css": [()],
+        "brand_header_html": [("u@host", "/wf"), ()],
+        "cluster_capacity_html": [(info,)],
+        "pipeline_dag_html": [({"level": 1}, segs, [])],
+        "preflight_checklist_html": [([(True, "a"), (False, "b")],)],
+        "plan_kpi_strip_html": [([plan],)],
+        "pipeline_stepper_html": [
+            ({}, {"converted": True}, [{"rule": "merge", "state": "failed"}]),
+        ],
+        "seam_quality_html": [([done],)],
+        "layer_stack_html": [(segs,)],
+        "tile_occupancy_grid_html": [([plan],)],
+        "slurm_guardrail_html": [([], info), (["too long"], info)],
+        "job_cards_html": [([job],)],
+        "failure_diagnostic_html": [(failed, [])],
+    }
+    producers = {
+        name
+        for name, f in inspect.getmembers(ui, inspect.isfunction)
+        if not name.startswith("_") and name.endswith(("_html", "_css"))
+    }
+    assert set(made) == producers  # a new one is added above
+    css = ui.theme_css()
+    icons = set()
+    for name, calls in made.items():
+        for args in calls:
+            text = getattr(ui, name)(*args)
+            assert text, name
+            assert "<svg" not in text.lower(), name
+            icons |= set(re.findall(r"pw-icon-(\w+)\"", text))
+    assert icons == set(ui._ICONS)
+    for icon in icons:  # each drawn by the stylesheet
+        assert f'.pw-icon-{icon} {{\n  --pw-icon: url("data:image/svg' in css
+
+    dag = ui.pipeline_dag_html({"level": 1}, segs, [])
+    assert "a very &lt;long&gt; label name" in dag and "<long>" not in dag
+    assert dag.count('class="pw-dag-row"') == 2
+    assert 'role="img"' in dag and "cilia (dog)" in dag
+
+
+def test_the_page_hands_no_svg_to_the_browser():
+    """What the app really shows, in a run with a header, graph and jobs."""
+    _, at = _oom_app()
+    assert "pw-dag" in _html(at)
+    assert "<svg" not in _html(at).lower()
