@@ -3535,6 +3535,263 @@ def test_active_jobs_and_the_queue():
     assert core.active_jobs([], state) == 0
 
 
+def test_memory_to_ask_for_after_running_out():
+    def step(rule, state, *mems, ran_out=()):
+        """A step tried once per memory of *mems*.
+
+        Parameters
+        ----------
+        rule, state : str
+            Its rule, and how the last attempt stands.
+        *mems : int
+            Each attempt's memory.
+        ran_out : tuple of int
+            The attempts (from 1) that ran out.
+
+        Returns
+        -------
+        dict
+        """
+        tries = [
+            {
+                "attempt": i,
+                "mem_mb": m,
+                "slurm_log": "oom" if i in ran_out else "x",
+            }
+            for i, m in enumerate(mems, 1)
+        ]
+        return {
+            "rule": rule,
+            "state": state,
+            **tries[-1],
+            "earlier": tries[:-1],
+        }
+
+    def killed(attempt):
+        """Why it ended, from its log's name.
+
+        Parameters
+        ----------
+        attempt : dict
+            The attempt.
+
+        Returns
+        -------
+        str or None
+        """
+        return "out of memory" if attempt["slurm_log"] == "oom" else None
+
+    def advise(*steps):
+        """The recommendation for *steps*.
+
+        Parameters
+        ----------
+        *steps : dict
+            The steps.
+
+        Returns
+        -------
+        dict
+        """
+        return core.recommended_memory(list(steps), killed)
+
+    assert advise(step("merge", "done", 64)) == {}
+    assert advise(
+        step("merge", "done", 64, 128, ran_out=(1,)),
+        step("convert", "submitted", 32, 64, ran_out=(1,)),
+        step("prepare", "failed", 10),  # not of memory
+        step("relate", "failed", None, ran_out=(1,)),  # its memory unknown
+    ) == {"merge": 128, "convert": 64}
+    # Every try ran out: more than the last one, which is known not to do.
+    assert advise(step("merge", "failed", 64, 128, 192, ran_out=(1, 2, 3))) == {
+        "merge": 256
+    }
+    # One tile's job worked with less than another ran out at.
+    assert advise(
+        step("segment", "done", 64, 128, ran_out=(1,)),
+        step("segment", "failed", 64, 128, 192, ran_out=(1, 2, 3)),
+    ) == {"segment": 256}
+    # A retry that failed for another reason says nothing of what ran out.
+    found = core.oom_memory(
+        [step("merge", "done", 64, 128, 192, ran_out=(1,))], killed
+    )
+    assert found["merge"]["short"] == 64
+
+
+def test_recommended_memory_never_lowers():
+    resources = {
+        "default": {"mem_mb": 16000},
+        "merge": {"mem_mb": "attempt * 200000"},
+        "convert": {"mem_mb": "attempt * 64000"},
+        "prepare": {"mem_mb": "attempt * 64000 + 8000"},
+        "segment": {},
+    }
+    wanted = dict.fromkeys(
+        ("merge", "convert", "prepare", "segment", "other"), 128000
+    )
+    assert core.raised_memory(resources, wanted) == {
+        "convert": 128000,
+        "segment": 128000,
+        "other": 128000,
+    }
+    # prepare takes the segment memory, but not under its own.
+    import yaml
+
+    text = core.profile_with_overrides(
+        "{}", {"segment": {"mem_mb": 100}, "prepare": {"mem_mb": 300}}
+    )
+    rules = yaml.safe_load(text)["set-resources"]
+    assert rules["prepare"]["mem_mb"] == "attempt * 300"
+    assert rules["segment"]["mem_mb"] == "attempt * 100"
+
+
+def _oom_app(**state):
+    """The app on a run whose convert step ran out of memory at 64 GB.
+
+    Parameters
+    ----------
+    **state
+        Session state.
+
+    Returns
+    -------
+    tuple
+        The fake cluster, and the app.
+    """
+    pytest.importorskip("paramiko")
+    profile = (ROOT / "workflow/profile/slurm/config.yaml").read_bytes()
+    ssh = _FakeSSH(
+        {
+            "sbatch": "123\n",
+            "#partitions": CLUSTER,
+            "%i|%j": "",
+            "squeue": "RUNNING\n",
+            "scripts/status.py": "{}",
+            "grep -E": CONTROLLER_LOG,
+            "201.log": "error: Detected 1 oom_kill event in StepId=201.0\n",
+        },
+        files={
+            f"{WF}/profile/slurm/config.yaml": profile,
+            **_registry(_job(kind="convert")),
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run", **state)
+    at.run()
+    assert not at.exception
+    return ssh, at
+
+
+def _asked(at, column="memory (MB, 1st try)") -> dict:
+    """What Cluster resources' table asks for, per rule.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+    column : str, optional
+        The column.
+
+    Returns
+    -------
+    dict
+    """
+    table = next(d.value for d in at.dataframe if "gres" in d.value.columns)
+    return dict(zip(table["rule"], table[column]))
+
+
+def test_recommended_memory_in_one_click():
+    """From the Jobs tab to Cluster resources, and to the launched profile."""
+    import yaml
+
+    ssh, at = _oom_app()
+    assert _asked(at)["convert"] == 64000
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    assert _asked(at)["convert"] == 128000
+    assert _asked(at)["merge"] == 64000  # the others as they were
+    assert "apply_oom_memory" not in [b.key for b in at.button]
+    assert any("Applied (convert 128 GB)" in c.value for c in at.caption)
+
+    next(r for r in at.radio if r.label == "run mode").set_value(
+        core.SLURM_JOB
+    ).run()
+    next(b for b in at.button if b.label == "Launch").click().run()
+    assert not at.exception
+    (path,) = [p for p in ssh.files if p.endswith("_profile/config.yaml")]
+    rules = yaml.safe_load(ssh.files[path])["set-resources"]
+    assert rules["convert"]["mem_mb"] == "attempt * 128000"
+
+    at.button(key="drop_oom_memory").click().run()
+    assert _asked(at)["convert"] == 64000
+
+
+def test_recommended_memory_stays_with_its_cluster_and_profile():
+    ssh, at = _oom_app()
+    at.button(key="apply_oom_memory").click().run()
+    # The profile was edited on the cluster since: what it says now.
+    path = f"{WF}/profile/slurm/config.yaml"
+    before = ssh.files[path]
+    ssh.files[path] = before + b"\n# mine\n"
+    at.run()
+    assert _asked(at)["convert"] == 64000
+    ssh.files[path] = before
+    at.run()
+    assert _asked(at)["convert"] == 128000
+    # The same shipped profile, on another cluster.
+    at.session_state["ssh_target"] = "u@other:22"
+    at.run()
+    assert _asked(at)["convert"] == 64000
+
+
+def test_recommended_memory_waits_for_a_complete_config():
+    """Applied while no profile is shown: the first shown takes it."""
+    _, at = _oom_app()
+    at.text_input(key="work_dir").set_value("").run()
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    at.text_input(key="work_dir").set_value("/scratch/run").run()
+    assert _asked(at)["convert"] == 128000
+
+
+def test_cells_changed_by_hand_survive_a_fix(monkeypatch):
+    """A fix redraws the table: a larger memory, or a QOS, typed in it
+    before is kept (Streamlit starts a table with new values afresh)."""
+    st = pytest.importorskip("streamlit")
+    typed = {}
+    real = st.data_editor
+
+    def data_editor(rows, **kwargs):
+        """The table, with *typed* in its cells once, as a user would.
+
+        Parameters
+        ----------
+        rows : list of dict
+            The table.
+        **kwargs
+            The widget's.
+
+        Returns
+        -------
+        list of dict
+        """
+        real(rows, **kwargs)
+        if typed and typed.setdefault("key", kwargs["key"]) == kwargs["key"]:
+            return [{**r, **typed["cells"].get(r["rule"], {})} for r in rows]
+        return rows
+
+    monkeypatch.setattr(st, "data_editor", data_editor)
+    _, at = _oom_app()
+    typed["cells"] = {
+        "convert": {"memory (MB, 1st try)": 300000},
+        "merge": {"qos": "1week"},
+    }
+    at.run()
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    assert _asked(at)["convert"] == 300000
+    assert _asked(at, "qos")["merge"] == "1week"
+
+
 CHANNELS_INFO = {
     "store": "/scratch/run/image.zarr",
     "axes": "czyx",

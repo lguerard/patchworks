@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1768,7 +1769,7 @@ def profile_with_overrides(
     A memory set for `segment` grows with each attempt like the profile's
     own (`attempt * N`), and goes to `prepare` too: prepare sizes
     `tile_shape: "auto"` from its own allocation, standing in for the
-    segment job's.
+    segment job's (a larger one asked for `prepare` itself is kept).
 
     Parameters
     ----------
@@ -1788,7 +1789,9 @@ def profile_with_overrides(
     overrides = {r: dict(v) for r, v in overrides.items()}
     seg_mem = (overrides.get("segment") or {}).get("mem_mb")
     if seg_mem is not None:
-        overrides.setdefault("prepare", {})["mem_mb"] = seg_mem
+        prepare = overrides.setdefault("prepare", {})
+        # Not under what was asked for prepare itself (it ran out before).
+        prepare["mem_mb"] = max(seg_mem, prepare.get("mem_mb") or 0)
     for rule, values in overrides.items():
         target = rules.setdefault(rule, {}) or {}
         rules[rule] = target
@@ -2906,6 +2909,126 @@ def why_killed(text: str) -> str | None:
         None if SLURM did not end it.
     """
     return next((why for pat, why in KILLED if re.search(pat, text)), None)
+
+
+def oom_memory(
+    steps: list[dict[str, Any]], killed: Callable[[dict[str, Any]], str | None]
+) -> dict[str, dict[str, Any]]:
+    """Per rule that ran out of memory: how much ran out, and what to ask.
+
+    Parameters
+    ----------
+    steps : list of dict
+        The run's steps (:func:`parse_steps`).
+    killed : callable
+        Why SLURM ended an attempt (:func:`why_killed` on its log): called
+        with a step, or one of its `earlier` attempts.
+
+    Returns
+    -------
+    dict
+        `{rule: {"short", "worked", "trying", "enough"}}`, in MB:
+        the most that ran out, the most a retry finished with, the most a
+        retry was given that did not run out, and the first-try memory to
+        ask for next time. 0 when not known.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for rule in sorted({s["rule"] for s in steps}):
+        short = worked = trying = following = 0
+        hit = False
+        for step in steps:
+            if step["rule"] != rule:
+                continue
+            attempts = list(step.get("earlier") or [])
+            # The last attempt too, once nothing retried it: it counted as
+            # a retry still trying, whose memory was then recommended.
+            last_ran_out = (
+                step["state"] == "failed" and killed(step) == "out of memory"
+            )
+            ran_out = [e for e in attempts if killed(e) == "out of memory"]
+            if last_ran_out:
+                ran_out.append(step)
+            if not ran_out:
+                continue
+            hit = True
+            for attempt in ran_out:
+                mem = int(attempt.get("mem_mb") or 0)
+                short = max(short, mem)
+                # Memory grows as attempt * N: what the next try would get.
+                n = max(1, int(attempt.get("attempt") or 1))
+                following = max(following, mem + mem // n)
+            mem = int(step.get("mem_mb") or 0)
+            if step["state"] == "done":
+                worked = max(worked, mem)
+            elif not last_ran_out:
+                trying = max(trying, mem)
+        if not hit:
+            continue
+        enough = worked or trying
+        out[rule] = {
+            "short": short,
+            "worked": worked,
+            "trying": trying,
+            # Not an amount known to run out (another step's, or the last
+            # try's): one step above it.
+            "enough": enough if enough > short else following,
+        }
+    return out
+
+
+def recommended_memory(
+    steps: list[dict[str, Any]], killed: Callable[[dict[str, Any]], str | None]
+) -> dict[str, int]:
+    """The first-try memory to give each rule that ran out of it.
+
+    Parameters
+    ----------
+    steps : list of dict
+        The run's steps (:func:`parse_steps`). Their rules are the
+        profile's own: a multi run's segmentations share them.
+    killed : callable
+        Why SLURM ended an attempt, as for :func:`oom_memory`.
+
+    Returns
+    -------
+    dict of str to int
+        `{rule: MB}`, the rules whose memory is known only.
+    """
+    return {
+        rule: found["enough"]
+        for rule, found in oom_memory(steps, killed).items()
+        if found["enough"]
+    }
+
+
+def raised_memory(
+    resources: dict[str, dict[str, Any]], wanted: dict[str, int]
+) -> dict[str, int]:
+    """The memories of *wanted* that raise what a rule asks for.
+
+    Parameters
+    ----------
+    resources : dict
+        Each rule's resources (:func:`profile_resources`), with the
+        changes made to them so far.
+    wanted : dict of str to int
+        `{rule: MB}` for the first try.
+
+    Returns
+    -------
+    dict of str to int
+        *wanted* without the rules that already ask for as much, or whose
+        memory is a formula that cannot be compared.
+    """
+    raised = {}
+    for rule, mb in wanted.items():
+        asked = (resources.get(rule) or resources.get("default") or {}).get(
+            "mem_mb"
+        )
+        now = first_attempt(asked)
+        if asked in (None, "") or (now is not None and now < mb):
+            raised[rule] = int(mb)
+    return raised
 
 
 _PROGRESS = re.compile(
