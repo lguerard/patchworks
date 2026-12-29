@@ -51,7 +51,7 @@ st.set_page_config(
 )
 
 # Keep live auto-refresh regions crisp and apply the workbench theme CSS.
-st.html(ui.theme_css())
+st.html(ui.theme_css(st.get_option("theme.primaryColor")))
 
 CLUSTERS = core.load_clusters(Path(__file__).with_name("clusters.yaml"))
 
@@ -1156,7 +1156,9 @@ def image_form() -> dict:
     return v
 
 
-def _channel_pictures(work_dir: str, region=None) -> dict:
+def _channel_pictures(
+    work_dir: str, region=None, z_slice: int | None = None
+) -> dict:
     """Run scripts/channels.py on the cluster, as JSON.
 
     Parameters
@@ -1165,6 +1167,8 @@ def _channel_pictures(work_dir: str, region=None) -> dict:
         The run's work_dir (its `image.zarr`).
     region : tuple of float, optional
         `(y0, y1, x0, x1)` fractions; None for the whole image.
+    z_slice : int, optional
+        One z plane; None for the maximum over z.
 
     Returns
     -------
@@ -1181,7 +1185,9 @@ def _channel_pictures(work_dir: str, region=None) -> dict:
     rc, out, err = run(
         get_client(),
         core.inner_command(
-            wf_dir, setup_cmd, core.channels_command(probe, region=region)
+            wf_dir,
+            setup_cmd,
+            core.channels_command(probe, region=region, z_slice=z_slice),
         ),
         timeout=600,
     )
@@ -1242,6 +1248,125 @@ def _outlined(picture: bytes, region) -> bytes:
     return buffer.getvalue()
 
 
+# What the channel pictures show: `scripts/channels.py`'s two views of z.
+Z_MODES = ("MIP (max over z)", "One z plane")
+
+
+def _shown_z(info: dict) -> str:
+    """What a channel report's pictures show of z, for their captions.
+
+    Parameters
+    ----------
+    info : dict
+        `scripts/channels.py`'s report.
+
+    Returns
+    -------
+    str
+    """
+    z = info.get("z_slice")
+    return "max over z" if z is None else f"z plane {z}"
+
+
+def _z_choice(key: str, info: dict) -> int | None:
+    """The z plane to show the channels at, picked from the image's.
+
+    Parameters
+    ----------
+    key : str
+        Prefixes the widgets' keys.
+    info : dict
+        `scripts/channels.py`'s report of the whole image.
+
+    Returns
+    -------
+    int or None
+        None for the maximum over z: chosen, or the only view there is (a
+        2-D image, or a workflow on the cluster without `--z-slice`).
+    """
+    n_z = info.get("n_z")
+    if n_z is None and "z" in info["axes"]:
+        st.caption(
+            ":material/info: One z plane at a time needs a newer workflow on "
+            "the cluster: update it from the sidebar."
+        )
+    if not n_z or n_z < 2:
+        return None
+    c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+    mode = c1.selectbox(
+        "z shown",
+        Z_MODES,
+        key=f"{key}_zmode",
+        help=HELP["channels_z_mode"],
+    )
+    plane = c2.slider(
+        "z plane",
+        0,
+        n_z - 1,
+        n_z // 2,
+        # Its own key per depth: a value kept from a deeper image is refused.
+        key=f"{key}_z{n_z}",
+        disabled=mode == Z_MODES[0],
+        help=HELP["channels_z_plane"],
+    )
+    return None if mode == Z_MODES[0] else int(plane)
+
+
+def _overlay_prefix(key: str, disabled: bool) -> str:
+    """The key prefix of the segmentation whose sizes the ruler draws.
+
+    Parameters
+    ----------
+    key : str
+        Prefixes the widget's key.
+    disabled : bool
+        No ruler is drawn: the choice is shown, not used.
+
+    Returns
+    -------
+    str
+        `""` for the one segmentation of a single run, else `s0_`...
+    """
+    if (
+        st.session_state.get("run_kind", core.RUN_KINDS[0]) or core.RUN_KINDS[0]
+    ) == core.RUN_KINDS[0]:
+        return ""
+    # The form below draws this field: its value here is the current one, but
+    # for its first run, when it still is at its default.
+    n = int(st.session_state.get("n_segs", 2))
+    if n < 2:
+        return "s0_"
+    widget = f"{key}_overlay"
+    if st.session_state.get(widget, 0) not in range(n):
+        st.session_state.pop(widget)  # that segmentation was removed
+
+    def name(i: int) -> str:
+        """Segmentation *i*, named as its tab is.
+
+        Parameters
+        ----------
+        i : int
+            Its index.
+
+        Returns
+        -------
+        str
+        """
+        return (
+            f"{i + 1} · {st.session_state.get(f's{i}_lbl', default_label(i))}"
+        )
+
+    picked = st.selectbox(
+        "ruler for",
+        range(n),
+        format_func=name,
+        key=widget,
+        disabled=disabled,
+        help=HELP["channels_overlay"],
+    )
+    return f"s{picked}_"
+
+
 def channels_view(work_dir: str) -> None:
     """Each channel of the converted image, to pick the channels by; and a
     zoom into any region, with the detail of the finer levels.
@@ -1252,14 +1377,17 @@ def channels_view(work_dir: str) -> None:
         The run's work_dir.
     """
     with st.expander("See the channels", icon=":material/palette:"):
-        key = f"channels_{work_dir}"
+        # The cluster too: another one may have the same path.
+        key = f"channels_{st.session_state.get('ssh_target', '')}_{work_dir}"
         st.caption(
-            "Each channel's maximum over z, once the image is converted "
-            "(Plan & launch → Convert only); and its voxel size."
+            "Each channel, once the image is converted (Plan & launch → "
+            "Convert only): its maximum over z, or one z plane; and the "
+            "voxel size."
         )
         if st.button("Show", icon=":material/visibility:", key="show_channels"):
             st.session_state[key] = _channel_pictures(work_dir)
             st.session_state.pop(f"{key}_zoom", None)
+            st.session_state.pop(f"{key}_plane", None)
         info = st.session_state.get(key)
         if not info:
             return
@@ -1273,6 +1401,29 @@ def channels_view(work_dir: str) -> None:
             f"{info['axes']} {' × '.join(map(str, info['shape']))}"
             + (f" · voxel {voxel}" if voxel else " · voxel size unknown")
         )
+        z_slice = _z_choice(key, info)
+        shown = info
+        if z_slice is not None:
+            if st.button(
+                "Show this plane",
+                icon=":material/layers:",
+                key="show_plane",
+                help="reads that plane alone, for the whole image",
+            ):
+                with st.spinner("reading the plane…"):
+                    st.session_state[f"{key}_plane"] = _channel_pictures(
+                        work_dir, z_slice=z_slice
+                    )
+            plane = st.session_state.get(f"{key}_plane")
+            if plane and "error" in plane:
+                st.warning(plane["error"], icon=":material/layers_clear:")
+            elif plane:
+                shown = plane
+            if shown.get("z_slice") != z_slice:
+                st.caption(
+                    f"The pictures below show the {_shown_z(shown)}: press "
+                    f"**Show this plane** for z plane {z_slice}."
+                )
         # Where to zoom: the region is outlined on the pictures below.
         z1, z2, z3, z4 = st.columns([1, 2, 2, 1], vertical_alignment="bottom")
         zoom = z1.select_slider(
@@ -1290,7 +1441,7 @@ def channels_view(work_dir: str) -> None:
         ):
             with st.spinner("reading the region…"):
                 st.session_state[f"{key}_zoom"] = _channel_pictures(
-                    work_dir, region
+                    work_dir, region, z_slice
                 )
         vc1, vc2 = st.columns(2)
         composite = vc1.checkbox(
@@ -1305,21 +1456,29 @@ def channels_view(work_dir: str) -> None:
             key=f"{key}_ruler",
             help=HELP["channels_ruler"],
         )
-        raw_pics = [_read_picture(p) for p in info["pictures"]]
+        prefix = _overlay_prefix(key, not (composite and show_ruler))
+        raw_pics = [_read_picture(p) for p in shown["pictures"]]
         if composite and len([p for p in raw_pics if p is not None]) >= 2:
             valid_pics = [p for p in raw_pics if p is not None]
             comp = ui.composite_channel_image(valid_pics)
             st.image(
                 _outlined(comp, region),
-                caption="Composite fluorescence view (false-color max over z)",
+                caption="Composite fluorescence view (false-color, "
+                f"{_shown_z(shown)})",
             )
-        cols = st.columns(min(4, max(1, len(info["pictures"]))))
+        cols = st.columns(min(4, max(1, len(shown["pictures"]))))
         for c, picture in enumerate(raw_pics):
             if picture is None:
                 cols[c % len(cols)].caption(f"channel {c}: no picture")
                 continue
             cols[c % len(cols)].image(
-                _outlined(picture, region), caption=f"channel {c}"
+                _outlined(picture, region),
+                caption=f"channel {c}"
+                + (
+                    ""
+                    if shown.get("z_slice") is None
+                    else f", {_shown_z(shown)}"
+                ),
             )
         zoomed = st.session_state.get(f"{key}_zoom")
         if not zoomed:
@@ -1330,7 +1489,7 @@ def channels_view(work_dir: str) -> None:
         y0, y1, x0, x1 = zoomed["region"]
         st.markdown(
             f"**The region** (y {y0:.0%}-{y1:.0%}, x {x0:.0%}-{x1:.0%}; "
-            f"pyramid level {zoomed['level']})"
+            f"{_shown_z(zoomed)}, pyramid level {zoomed['level']})"
         )
         z_pics = [
             p
@@ -1338,12 +1497,6 @@ def channels_view(work_dir: str) -> None:
             if p is not None
         ]
         if composite and z_pics:
-            prefix = (
-                "s0_"
-                if st.session_state.get("run_kind", core.RUN_KINDS[0])
-                != core.RUN_KINDS[0]
-                else ""
-            )
             diam_val = st.session_state.get(f"{prefix}cpd")
             ov_raw = str(st.session_state.get(f"{prefix}ov", "")).strip()
             try:
@@ -1359,6 +1512,9 @@ def channels_view(work_dir: str) -> None:
                 else None,
                 overlap_px=ov_val if show_ruler else None,
                 voxel_xy_um=float(vox_xy) if show_ruler and vox_xy else None,
+                scale=core.picture_scale(
+                    info["shape"], zoomed["region"], ui.picture_width(z_pics[0])
+                ),
             )
             st.image(
                 z_comp,
@@ -1994,6 +2150,21 @@ def plantseg_form(v: dict, k: str, others: list[str]) -> None:
 DEFAULT_LABELS = ["nuclei_labels", "cyto_labels", "cilia_labels"]
 
 
+def default_label(i: int) -> str:
+    """The label name segmentation *i* starts with.
+
+    Parameters
+    ----------
+    i : int
+        Its index.
+
+    Returns
+    -------
+    str
+    """
+    return DEFAULT_LABELS[i] if i < len(DEFAULT_LABELS) else f"labels_{i + 1}"
+
+
 def segmentations_form() -> list[dict]:
     """Several segmentations, one tab each."""
     n = st.columns(4)[0].number_input(
@@ -2003,10 +2174,7 @@ def segmentations_form() -> list[dict]:
         step=1,
         **_init("n_segs", value=2),
     )
-    defaults = [
-        DEFAULT_LABELS[i] if i < len(DEFAULT_LABELS) else f"labels_{i + 1}"
-        for i in range(int(n))
-    ]
+    defaults = [default_label(i) for i in range(int(n))]
     # A tab is named after its label_name as typed on the previous run.
     names = [
         f"{i + 1} · {st.session_state.get(f's{i}_lbl', defaults[i])}"
@@ -2439,7 +2607,9 @@ def show_check(report: dict) -> None:
         st.success("Every config is valid.", icon=":material/check_circle:")
     if rows:
         plans = [
-            seg["plan"] for seg in report["segmentations"] if seg.get("plan")
+            {**seg["plan"], "label_name": seg["label_name"]}
+            for seg in report["segmentations"]
+            if seg.get("plan")
         ]
         kpi_html = ui.plan_kpi_strip_html(plans)
         if kpi_html:
@@ -2919,19 +3089,143 @@ def _set_qos(qos: str) -> None:
     st.session_state["ctrl_qos"] = qos
 
 
-def _apply_qos_fixes(profile_hash: int, fixes: dict[str, str]) -> None:
-    """Store one-click Auto-fix QOS overrides for the current profile."""
-    existing = st.session_state.get("auto_qos_overrides") or {}
-    merged = (
-        dict(existing.get("fixes") or {})
-        if existing.get("profile_hash") == profile_hash
-        else {}
-    )
-    merged.update(fixes)
-    st.session_state["auto_qos_overrides"] = {
-        "profile_hash": profile_hash,
-        "fixes": merged,
+def _place() -> tuple:
+    """The cluster and workflow folder in use: what a resource change made
+    in the session belongs to."""
+    return st.session_state.get("ssh_target", ""), wf_dir
+
+
+def _resources_state(key: str, scope: tuple) -> dict:
+    """The resource changes kept under *key*, if made for *scope*.
+
+    Parameters
+    ----------
+    key : str
+        `auto_qos_overrides` or `resource_edits`.
+    scope : tuple
+        The cluster, workflow folder and profile (its path and text).
+
+    Returns
+    -------
+    dict
+        A copy; empty when they were made for another scope.
+    """
+    kept = st.session_state.get(key) or {}
+    return dict(kept.get("fixes") or {}) if kept.get("scope") == scope else {}
+
+
+def _wanted_memory(scope: tuple | None) -> dict[str, int]:
+    """The recommended memory applied from the Jobs tab, `{rule: MB}`.
+
+    Parameters
+    ----------
+    scope : tuple or None
+        The cluster, workflow folder and profile; None while no profile is
+        shown (Configure is not complete yet).
+
+    Returns
+    -------
+    dict
+        Empty when it was applied for another cluster, folder or profile.
+    """
+    kept = st.session_state.get("oom_memory_overrides") or {}
+    if kept.get("place") != _place():
+        return {}
+    # Applied before any profile was shown: the first one takes it.
+    if kept["scope"] is None and scope is not None:
+        kept["scope"] = scope
+    return dict(kept["memory"]) if kept["scope"] == scope else {}
+
+
+def _keep_resource_edits() -> None:
+    """Keep the cells changed in Cluster resources, before its table changes.
+
+    A fix changes the table's values, and Streamlit then starts it afresh:
+    the user's own changes in it were lost.
+    """
+    shown = st.session_state.get("resources_shown")
+    if not shown or not shown["edits"]:
+        return
+    scope = shown["scope"]
+    kept = {
+        rule: dict(values)
+        for rule, values in _resources_state("resource_edits", scope).items()
     }
+    qos = _resources_state("auto_qos_overrides", scope)
+    memory = _wanted_memory(scope)
+    for rule, values in shown["edits"].items():
+        kept.setdefault(rule, {}).update(values)
+        # Changed after the fix: the change is the last word.
+        if "qos" in values:
+            qos.pop(rule, None)
+        if "mem_mb" in values:
+            memory.pop(rule, None)
+    st.session_state["resource_edits"] = {"scope": scope, "fixes": kept}
+    st.session_state["auto_qos_overrides"] = {"scope": scope, "fixes": qos}
+    _store_memory(scope, memory)
+    st.session_state["resources_shown"] = {"scope": scope, "edits": {}}
+
+
+def _store_memory(scope: tuple | None, memory: dict[str, int]) -> None:
+    """Keep the recommended memory for the launches from this page.
+
+    Parameters
+    ----------
+    scope : tuple or None
+        As for :func:`_wanted_memory`.
+    memory : dict of str to int
+        `{rule: MB}` for the first try.
+    """
+    st.session_state["oom_memory_overrides"] = {
+        "place": _place(),
+        "scope": scope,
+        "memory": memory,
+    }
+
+
+def _apply_qos_fixes(scope: tuple, fixes: dict[str, str]) -> None:
+    """Store one-click Auto-fix QOS overrides for the current profile.
+
+    Parameters
+    ----------
+    scope : tuple
+        The cluster, workflow folder and profile they are for.
+    fixes : dict of str to str
+        `{rule: QOS}`.
+    """
+    _keep_resource_edits()
+    st.session_state["auto_qos_overrides"] = {
+        "scope": scope,
+        "fixes": {**_resources_state("auto_qos_overrides", scope), **fixes},
+    }
+
+
+def _shown_scope() -> tuple | None:
+    """What the Cluster resources on the page are for, None if not drawn."""
+    return (st.session_state.get("resources_shown") or {}).get("scope")
+
+
+def _apply_memory(memory: dict[str, int]) -> None:
+    """Give the rules that ran out of memory more, for the next launches.
+
+    Parameters
+    ----------
+    memory : dict of str to int
+        `{rule: MB}` (:func:`launcher_core.recommended_memory`).
+    """
+    _keep_resource_edits()
+    scope = _shown_scope()
+    kept = _wanted_memory(scope)
+    _store_memory(
+        scope,
+        {**kept, **{r: max(mb, kept.get(r, 0)) for r, mb in memory.items()}},
+    )
+
+
+def _drop_memory() -> None:
+    """Take the recommended memory back: the profile's own again."""
+    _keep_resource_edits()
+    st.session_state.pop("oom_memory_overrides", None)
 
 
 def _apply_recipe(recipe_id: str) -> None:
@@ -3039,7 +3333,9 @@ def resources_editor(resources: dict, info: dict | None = None) -> dict:
         The overrides, `{rule: {key: value}}`.
     """
     rules = [
-        r for r in ("segment", "convert", "prepare", "merge") if r in resources
+        r
+        for r in ("segment", "convert", "occupancy", "prepare", "merge")
+        if r in resources
     ]
     rows = [
         {
@@ -3537,6 +3833,8 @@ def fetch_job(job: dict, setup: str) -> dict:
         + [
             path
             for step in [s for s in data["steps"] if s["state"] != "done"][-5:]
+            # Those that failed for good: whether their memory ran out.
+            + [s for s in data["steps"][-40:] if s["state"] == "failed"]
             + [
                 s
                 for s in data["steps"]
@@ -3711,17 +4009,26 @@ def earlier_attempts(step: dict) -> list[str]:
     """
     return [
         f"{e['attempt']}: "
-        + (
-            (
-                core.why_killed(_tail(e["slurm_log"]))
-                if e.get("slurm_log")
-                else None
-            )
-            or "failed"
-        )
+        + (_killed(e) or "failed")
         + f" at {_gb(e['mem_mb'])}"
         for e in step.get("earlier", [])
     ]
+
+
+def _killed(attempt: dict) -> str | None:
+    """Why SLURM ended an attempt at a step, from its SLURM log.
+
+    Parameters
+    ----------
+    attempt : dict
+        A step, or one of its `earlier` attempts.
+
+    Returns
+    -------
+    str or None
+    """
+    log = attempt.get("slurm_log")
+    return core.why_killed(_tail(log)) if log else None
 
 
 def memory_advice(steps: list[dict]) -> list[str]:
@@ -3739,41 +4046,61 @@ def memory_advice(steps: list[dict]) -> list[str]:
     list of str
     """
     out = []
-    for rule in sorted({s["rule"] for s in steps}):
-        hit = [
-            s
-            for s in steps
-            if s["rule"] == rule
-            and any("out of memory" in a for a in earlier_attempts(s))
-        ]
-        if not hit:
-            continue
-        short = max(
-            (e["mem_mb"] or 0 for s in hit for e in s.get("earlier", [])),
-            default=0,
-        )
-        worked = [
-            s["mem_mb"] for s in hit if s["state"] == "done" and s.get("mem_mb")
-        ]
-        trying = max((s.get("mem_mb") or 0 for s in hit), default=0)
-        enough = max(worked) if worked else trying
-        text = f"**{rule}** ran out of memory at {_gb(short)}"
+    for rule, found in core.oom_memory(steps, _killed).items():
+        worked, trying = found["worked"], found["trying"]
+        enough = found["enough"]
+        text = f"**{rule}** ran out of memory at {_gb(found['short'])}"
         if worked:
-            text += f" and worked when retried with {_gb(enough)}."
+            text += f" and worked when retried with {_gb(worked)}."
         elif trying:
             text += f"; its retry is trying {_gb(trying)}."
         else:
-            text += " and was retried with more."
+            text += "."
         text += " Each retry costs the time the failed attempt ran."
+        if enough and enough == worked:
+            text += " For the next run, "
+        elif enough and enough == trying:
+            text += " For the next run, if that works, "
+        elif enough:  # what a retry had ran out too, there or elsewhere
+            text += " For the next run it needs more than that: "
         if enough:
             text += (
-                f" For the next run, {'' if worked else 'if that works, '}"
                 f"enter **{enough}** as {rule}'s *memory (MB, 1st try)* in "
                 "Plan & launch → Cluster resources (or set its mem_mb to "
                 f'`"attempt * {enough}"` in the profile).'
             )
         out.append(text)
     return out
+
+
+def apply_memory_button(steps: list[dict]) -> None:
+    """One click for :func:`memory_advice`: that memory, for the next launch.
+
+    Parameters
+    ----------
+    steps : list of dict
+        The run's steps, as for :func:`memory_advice`.
+    """
+    memory = core.recommended_memory(steps, _killed)
+    if not memory:
+        return
+    kept = _wanted_memory(_shown_scope())
+    said = "; ".join(f"{rule} {_gb(mb)}" for rule, mb in memory.items())
+    if all(kept.get(rule, 0) >= mb for rule, mb in memory.items()):
+        st.caption(
+            f":material/check_circle: Applied ({said}): the next **Launch** in "
+            "2 · Plan & launch asks for it. **Relaunch** repeats this run's "
+            "own command, with the memory it had."
+        )
+    elif st.button(
+        "Apply recommended memory to Cluster resources",
+        icon=":material/memory:",
+        key="apply_oom_memory",
+        help=f"{said}, for the next launches from 2 · Plan & launch; a "
+        "larger memory already asked for there is kept",
+    ):
+        _apply_memory(memory)
+        st.rerun()  # the whole page: Cluster resources is in another tab
 
 
 def steps_view(steps: list[dict], queue: list[dict]) -> None:
@@ -3811,6 +4138,7 @@ def steps_view(steps: list[dict], queue: list[dict]) -> None:
         st.dataframe(rows, hide_index=True)
         for text in advice:
             st.warning(text, icon=":material/memory:")
+        apply_memory_button(steps[-40:])
         open_steps = [s for s in steps if s["state"] != "done"][-5:]
         for s in open_steps:
             state = states.get(s["slurm_job"] or "", s["state"])
@@ -4766,16 +5094,53 @@ with st.sidebar:
         if cap_html:
             st.html(cap_html)
 
-st.html(
-    ui.brand_header_html(
-        st.session_state.get("ssh_target", ""),
-        wf_dir,
-        connected=get_client() is not None,
-        dataset=st.session_state.get("input", ""),
-        gpu_summary=core.cluster_gpu_summary(
-            st.session_state.get("cluster_info")
-        ),
+# Its place is at the top, but how many jobs run is known once the Jobs tab
+# is drawn: filled now with the last count, and again at the end.
+_header = st.empty()
+
+
+def draw_header(n_active: int) -> None:
+    """The bar at the top of the page.
+
+    Parameters
+    ----------
+    n_active : int
+        How many launched jobs run or wait in the queue.
+    """
+    _header.html(
+        ui.brand_header_html(
+            st.session_state.get("ssh_target", ""),
+            wf_dir,
+            connected=get_client() is not None,
+            n_active=n_active,
+            dataset=st.session_state.get("input", ""),
+            gpu_summary=core.cluster_gpu_summary(
+                st.session_state.get("cluster_info")
+            ),
+        )
     )
+
+
+def count_active(jobs: list[dict]) -> int:
+    """How many of the registry's jobs are active, kept for the next redraw.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The jobs launched from this workflow folder.
+
+    Returns
+    -------
+    int
+    """
+    n = core.active_jobs(jobs, st.session_state)
+    st.session_state["n_active"] = (_place(), n)
+    return n
+
+
+_last_place, _last_active = st.session_state.get("n_active", (None, 0))
+draw_header(
+    _last_active if get_client() is not None and _last_place == _place() else 0
 )
 
 # Simple or Advanced, kept while the page is away (no connection yet, or
@@ -4803,14 +5168,10 @@ u_left.caption(
     f"{st.session_state['ssh_target']} · `{wf_dir}` · "
     "Cluster & SSH drawer: top-left sidebar toggle"
 )
-if u_right.button(
-    "Inspect YAML",
-    icon=":material/code:",
-    key="hdr_inspect_yaml",
-    disabled=not st.session_state.get("files"),
-    help="Open all generated YAML config files in a preview dialog.",
-):
-    yaml_inspector_dialog(st.session_state["files"])
+# Filled once Configure has built the configs: drawn here, the button would
+# show the last redraw's. A container, not an `st.empty()`, which would blank
+# the button during each redraw.
+hdr_yaml = u_right.container()
 
 tab_config, tab_launch, tab_jobs = st.tabs(
     [
@@ -4965,6 +5326,15 @@ with tab_config:
         st.session_state["files"] = files
         st.session_state["run_name"] = name if files else None
 
+    if hdr_yaml.button(
+        "Inspect YAML",
+        icon=":material/code:",
+        key="hdr_inspect_yaml",
+        disabled=not files,
+        help="Open all generated YAML config files in a preview dialog.",
+    ):
+        yaml_inspector_dialog(files)
+
     with col_rail:
         with section(
             ":material/account_tree: Pipeline & preflight",
@@ -5019,6 +5389,8 @@ with tab_config:
                 yaml_inspector_dialog(files)
 
 with tab_launch:
+    # Set below, once the table is drawn: its cells changed by hand.
+    st.session_state.pop("resources_shown", None)
     files = st.session_state.get("files")
     if not files:
         st.info(
@@ -5094,25 +5466,55 @@ with tab_launch:
                 )
             else:
                 resources = core.profile_resources(profile_text)
-                profile_hash = hash(profile_text)
-                auto_qos = st.session_state.get("auto_qos_overrides") or {}
-                qos_auto_fixes = (
-                    dict(auto_qos.get("fixes") or {})
-                    if auto_qos.get("profile_hash") == profile_hash
-                    else {}
-                )
-                for rule, new_qos in qos_auto_fixes.items():
-                    if rule in resources:
-                        resources[rule] = {**resources[rule], "qos": new_qos}
-                editor_overrides = resources_editor(resources, cluster_info())
+                scope = (*_place(), profile, hash(profile_text))
+                # In order: the cells changed before a fix redrew the
+                # table, Auto-fix QOS, the memory recommended in Jobs; and
+                # last, the cells changed in the table as it is now.
                 overrides = {
-                    rule: {"qos": new_qos}
-                    for rule, new_qos in qos_auto_fixes.items()
-                    if rule in resources
+                    rule: dict(values)
+                    for rule, values in _resources_state(
+                        "resource_edits", scope
+                    ).items()
                 }
+                for rule, new_qos in _resources_state(
+                    "auto_qos_overrides", scope
+                ).items():
+                    overrides.setdefault(rule, {})["qos"] = new_qos
+                for rule, values in overrides.items():
+                    resources[rule] = {
+                        **(resources.get(rule) or resources["default"]),
+                        **values,
+                    }
+                # Never less than what is already asked for.
+                raised = core.raised_memory(resources, _wanted_memory(scope))
+                for rule, mem_mb in raised.items():
+                    overrides.setdefault(rule, {})["mem_mb"] = mem_mb
+                    resources[rule] = {
+                        **(resources.get(rule) or resources["default"]),
+                        "mem_mb": mem_mb,
+                    }
+                if raised:
+                    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+                    c1.caption(
+                        ":material/memory: Memory raised, as an earlier run "
+                        "ran out of it: "
+                        + "; ".join(f"{r} {_gb(m)}" for r, m in raised.items())
+                    )
+                    c2.button(
+                        "Undo",
+                        icon=":material/undo:",
+                        key="drop_oom_memory",
+                        on_click=_drop_memory,
+                        help="back to the memory asked for before",
+                    )
+                editor_overrides = resources_editor(resources, cluster_info())
                 for rule, values in editor_overrides.items():
                     overrides.setdefault(rule, {}).update(values)
                     resources[rule] = {**resources[rule], **values}
+                st.session_state["resources_shown"] = {
+                    "scope": scope,
+                    "edits": editor_overrides,
+                }
                 # Cellpose's "auto" tiles, sized for the GPU the segment
                 # jobs get rather than an 8 GB guess.
                 if any(core.needs_gpu_memory(c) for c in seg_cfgs):
@@ -5165,7 +5567,7 @@ with tab_launch:
                             icon=":material/build:",
                             key="autofix_qos",
                             on_click=_apply_qos_fixes,
-                            args=(profile_hash, qos_fixes),
+                            args=(scope, qos_fixes),
                             help="Switch each flagged rule's QOS to the "
                             "shortest QOS your account and partition allow.",
                         )
@@ -5414,6 +5816,41 @@ with tab_launch:
                     )
 
 
+def _pick_job(name: str) -> None:
+    """A card's click: show that run (the `job` list follows).
+
+    Parameters
+    ----------
+    name : str
+        The run's name.
+    """
+    st.session_state["job_pick"] = name
+
+
+def job_cards(jobs: list[dict], pick: int) -> None:
+    """The latest runs as cards; a click shows that run.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The runs, newest first.
+    pick : int
+        The one shown.
+    """
+    shown = ui.recent_jobs(len(jobs), pick)
+    for slot, (col, i) in enumerate(zip(st.columns(len(shown)), shown)):
+        with col.container(key=f"pw_job_card_{slot}"):
+            st.html(ui.job_cards_html([jobs[i]], 0 if i == pick else -1))
+            # Laid over the card, unseen (theme_css): its label is what a
+            # screen reader says.
+            st.button(
+                f"Show run {jobs[i]['name']}",
+                key=f"pw_job_pick_{slot}",
+                on_click=_pick_job,
+                args=(jobs[i]["name"],),
+            )
+
+
 with tab_jobs:
     text = read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
     jobs = core.parse_registry(text)
@@ -5425,22 +5862,32 @@ with tab_jobs:
     else:
         with section(":material/monitor_heart: Job"):
             c1, c2, c3 = st.columns([6, 2, 1], vertical_alignment="bottom")
-            pick = c1.selectbox(
-                "job",
-                range(len(jobs)),
-                format_func=lambda i: (
-                    f"{jobs[i]['name']} · {jobs[i].get('kind', '')} · "
-                    f"{jobs[i]['mode']}"
-                ),
-            )
+            # By name, not by place in the list: a launch adds one on top.
+            places = {j["name"]: i for i, j in reversed([*enumerate(jobs)])}
+            if st.session_state.get("newest_job") != jobs[0]["name"]:
+                st.session_state["newest_job"] = jobs[0]["name"]
+                st.session_state.pop("job_pick", None)  # show the new run
+            if st.session_state.get("job_pick") not in places:
+                st.session_state.pop("job_pick", None)  # taken off the list
+            pick = places[
+                c1.selectbox(
+                    "job",
+                    sorted(places, key=places.get),
+                    format_func=lambda name: (
+                        f"{name} · {jobs[places[name]].get('kind', '')} · "
+                        f"{jobs[places[name]]['mode']}"
+                    ),
+                    key="job_pick",
+                    help=HELP["job_pick"],
+                )
+            ]
             auto = c2.toggle("auto-refresh every 15 s", value=True)
             clear_jobs(c3, jobs, text, jobs[pick])
-            cards_html = ui.job_cards_html(jobs, pick)
-            if cards_html:
-                st.html(cards_html)
+            job_cards(jobs, pick)
 
         # Refreshed while the job runs; once it has ended, nothing changes.
         alive_key = f"alive_{jobs[pick]['name']}"
+        page = {"drawn": False}  # True once only the fragment is redrawn
 
         @st.fragment(
             run_every=15
@@ -5486,8 +5933,19 @@ with tab_jobs:
                 "COMPLETING",
             )
             was_alive = st.session_state.get(alive_key, True)
+            was_active = core.active_jobs(jobs, st.session_state)
+            if job.get("slurm_job") and not data.get("queue_error"):
+                # The queue lists the other runs' controllers too.
+                for name, queued in core.alive_in_queue(
+                    jobs, data["queue"]
+                ).items():
+                    st.session_state[f"alive_{name}"] = queued
             st.session_state[alive_key] = alive
-            if was_alive != alive:  # started or ended: (un)set auto-refresh
+            if was_alive != alive or (
+                # The header, outside this fragment, shows how many.
+                page["drawn"]
+                and was_active != core.active_jobs(jobs, st.session_state)
+            ):  # started or ended: (un)set auto-refresh
                 st.rerun()
             job_actions(
                 job,
@@ -5613,6 +6071,9 @@ with tab_jobs:
                 )
 
         monitor()
+        page["drawn"] = True
+
+draw_header(count_active(jobs))
 
 # The page was drawn to the end without reaching Launch (a config problem
 # hid it): a click from before must not launch later, when it shows again.

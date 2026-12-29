@@ -341,7 +341,19 @@ HELP = {
     "channels_composite": "Blend all loaded channels into a single false-color "
     "fluorescence composite image on a dark background.",
     "channels_ruler": "Draw the active segmentation's calibrated diameter "
-    "circle, overlap halo ring, and a µm scale bar on the zoomed composite.",
+    "circle, overlap halo ring, and a µm scale bar on the zoomed composite, "
+    "all at the picture's own scale.",
+    "channels_overlay": "Which segmentation's diameter and overlap the ruler "
+    "draws on the zoomed composite: each has its own.",
+    "channels_z_mode": "**MIP (max over z)**: each pixel's brightest value "
+    "over the whole depth; objects at different depths overlap. **One z "
+    "plane**: that plane alone, as a 2-D method or one plane of a 3-D one "
+    "sees it.",
+    "channels_z_plane": "The plane to show, counted from 0 at full "
+    "resolution. Then **Show this plane** for the whole image, or **Show "
+    "this region** for a zoom in it.",
+    "job_pick": "The run shown below, any launched from this workflow "
+    "folder. The cards under it pick the latest ones in one click.",
     "ctrl_log_sev": "Filter the controller log tail by severity level "
     "(ALL, INFO, WARN, or ERROR).",
     "ctrl_log_q": "Filter the controller log tail to lines matching this "

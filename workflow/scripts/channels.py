@@ -1,11 +1,13 @@
 """A picture of each channel of a converted image, to pick channels by.
 
     pixi run channels config/local/my_run.yaml
+    pixi run channels config/local/my_run.yaml --z-slice 12   # one z plane
     pixi run channels config/local/my_run.yaml --json     # for the launcher
 
-Each channel's maximum over z, from a pyramid level about 1024 pixels
+Each channel's maximum over z (or one z plane), from a pyramid level about 1024 pixels
 across, stretched between its 1st and 99.5th percentiles, as
-`<work_dir>/previews/channels/channel_<i>.png`. Also prints the image's
+`<work_dir>/previews/channels/channel_<i>.png` (`channel_<i>_z<n>.png` for
+plane `n`). Also prints the image's
 shape and voxel size (a Cellpose diameter, a max_radius_um ...). Light
 enough for the login node; the image must be converted first.
 """
@@ -26,8 +28,38 @@ from status import converted  # noqa: E402
 MAX_SIDE = 1024
 
 
-def channel_pictures(store: str, out: Path, region=None) -> dict:
-    """A picture per channel: each one's maximum over z.
+def z_slice_arg(text: str) -> int | None:
+    """The value of `--z-slice`.
+
+    Parameters
+    ----------
+    text : str
+        `mip`, or a plane's index.
+
+    Returns
+    -------
+    int or None
+        None for `mip`, the maximum over z.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If it is neither.
+    """
+    if text.strip().lower() == "mip":
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is neither mip nor a z plane's index (0, 1, ...)"
+        ) from None
+
+
+def channel_pictures(
+    store: str, out: Path, region=None, z_slice: int | None = None
+) -> dict:
+    """A picture per channel: each one's maximum over z, or one z plane.
 
     Parameters
     ----------
@@ -41,12 +73,22 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
         wide -- a zoom with the detail of the finer levels, reading only
         that region. None (default): the whole image, from the finest level
         about `MAX_SIDE` wide.
+    z_slice : int, optional
+        That z plane alone, counted from 0 at full resolution whatever
+        level is read; read without the other planes. None (default): the
+        maximum over z. An image without z has one plane, 0.
 
     Returns
     -------
     dict
-        `store`, `axes`, `shape`, `channels`, `voxel_um`, the
-        `level` read, the `region`, and the pictures' paths.
+        `store`, `axes`, `shape`, `channels`, `n_z` (its z planes, at full
+        resolution), `voxel_um`, the `level` read, the `region`, the
+        `z_slice`, and the pictures' paths.
+
+    Raises
+    ------
+    ValueError
+        If the image has no plane *z_slice*.
     """
     import numpy as np
     import zarr
@@ -61,6 +103,12 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
     axes = [a["name"] if isinstance(a, dict) else a for a in ms["axes"]]
     n_levels = len(ms["datasets"])
     full = load_ome_zarr(store, channel=None, level=0)
+    n_z = int(full.shape[axes.index("z")]) if "z" in axes else 1
+    if z_slice is not None and not 0 <= z_slice < n_z:
+        raise ValueError(
+            f"there is no z plane {z_slice}: this image has {n_z} "
+            f"(0 to {n_z - 1})"
+        )
     span = (
         (1.0, 1.0)
         if region is None
@@ -84,6 +132,14 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
             int(y0 * h) : max(int(y0 * h) + 1, int(y1 * h)),
             int(x0 * w) : max(int(x0 * w) + 1, int(x1 * w)),
         ]
+    if z_slice is not None and arr.ndim == 4:
+        # The plane of this level that covers it: a store made elsewhere may
+        # have fewer planes in its coarser levels.
+        arr = arr[:, int((z_slice + 0.5) * arr.shape[1] / n_z)]
+    # A name per plane: a picture is never taken for another plane's.
+    suffix = ("" if z_slice is None else f"_z{z_slice}") + (
+        "" if region is None else "_zoom"
+    )
     out.mkdir(parents=True, exist_ok=True)
     pictures = []
     for c in range(arr.shape[0]):
@@ -91,7 +147,7 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
         plane = plane.astype(np.float32)
         lo, hi = np.percentile(plane, (1, 99.5))
         gray = np.clip((plane - lo) / max(hi - lo, 1e-6), 0, 1)
-        path = out / f"channel_{c}{'' if region is None else '_zoom'}.png"
+        path = out / f"channel_{c}{suffix}.png"
         Image.fromarray((gray * 255).astype(np.uint8)).save(path)
         pictures.append(str(path))
     return {
@@ -99,9 +155,11 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
         "axes": "".join(axes),
         "shape": [int(n) for n in full.shape],
         "channels": int(arr.shape[0]),
+        "n_z": n_z,
         "voxel_um": read_pixel_size(store, level=0),
         "level": level,
         "region": None if region is None else [float(f) for f in region],
+        "z_slice": z_slice,
         "pictures": pictures,
     }
 
@@ -116,6 +174,14 @@ def main() -> None:
         metavar="Y0,Y1,X0,X1",
         help="only this region, as fractions of the height and width "
         "(e.g. 0.4,0.5,0.6,0.7): a zoom, from a finer level",
+    )
+    parser.add_argument(
+        "--z-slice",
+        type=z_slice_arg,
+        default=None,
+        metavar="mip|N",
+        help="mip (the default): the maximum over z; or a plane's index, "
+        "from 0, at full resolution: that plane alone",
     )
     args = parser.parse_args()
     workflow_dir = Path(__file__).resolve().parent.parent
@@ -142,7 +208,12 @@ def main() -> None:
         sys.exit(
             "[channels] ERROR: --region is Y0,Y1,X0,X1, fractions in [0, 1]"
         )
-    info = channel_pictures(str(store), work / "previews" / "channels", region)
+    try:
+        info = channel_pictures(
+            str(store), work / "previews" / "channels", region, args.z_slice
+        )
+    except ValueError as exc:
+        sys.exit(f"[channels] ERROR: {exc}")
     if args.json:
         print(json.dumps(info, default=str))
         return

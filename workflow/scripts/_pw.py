@@ -933,6 +933,46 @@ def check_overlap(overlap, tile_shape) -> None:
             )
 
 
+# The most cells of the occupancy map a plan carries, on a side: a picture
+# of where the signal is, not a list of tiles.
+OCCUPANCY_GRID_MAX = 32
+
+
+def occupancy_footprint(occupancy, max_side=OCCUPANCY_GRID_MAX):
+    """Which tiles hold signal, seen from above, small enough to report.
+
+    Parameters
+    ----------
+    occupancy : ndarray of bool
+        One value per tile, over the tile grid (`(z, y, x)` or `(y, x)`):
+        what :func:`patchworks.tile_occupancy` decided.
+    max_side : int, optional
+        The most cells on a side. A larger grid is coarsened by the same
+        factor in y and x: a cell is True when any tile in it is.
+
+    Returns
+    -------
+    list of list of bool
+        Rows (y) of cells (x), as plain booleans.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> occupancy_footprint(np.array([[[0, 1]], [[0, 0]]], dtype=bool))
+    [[False, True]]
+    """
+    import numpy as np
+
+    flat = np.asarray(occupancy, dtype=bool)
+    flat = flat.any(axis=tuple(range(flat.ndim - 2)))
+    factor = -(-max(flat.shape) // max_side)
+    if factor > 1:
+        for axis in (0, 1):
+            starts = np.arange(0, flat.shape[axis], factor)
+            flat = np.logical_or.reduceat(flat, starts, axis=axis)
+    return flat.tolist()
+
+
 def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
     """What a run will do, from its converted image, without running it.
 
@@ -956,7 +996,9 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
     -------
     dict
         `shape`, `tile_shape`, `overlap` and its source, `grid`,
-        `tiles`, `tiles_with_signal`, `gpu_jobs`, `tiles_per_job`,
+        `tiles`, `tiles_with_signal`, `occupancy_grid` (which of them,
+        seen from above: :func:`occupancy_footprint`; None when not known
+        or when `skip_empty` is off), `gpu_jobs`, `tiles_per_job`,
         the sizes, and with *sample* the times, `gpu_hours` and the
         objects' extents.
     """
@@ -980,6 +1022,7 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
     tiles = spatial_tiles(image.shape, tile_shape)
     occupied = None
     filled = None  # how full each tile is (the occupancy map), for the try
+    footprint = None
     if not cfg.get("skip_empty", True):
         occupied = list(range(len(tiles)))
     else:
@@ -997,6 +1040,7 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
                 level=cfg["level"],
             )
             occupied = [int(i) for i in np.flatnonzero(info["occupancy"])]
+            footprint = occupancy_footprint(info["occupancy"])
             if "filled" in info:
                 filled = np.asarray(info["filled"]).ravel()
         except (FileNotFoundError, KeyError, ValueError) as exc:
@@ -1015,6 +1059,7 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
         "grid": [-(-n // t) for n, t in zip(image.shape, tile_shape)],
         "tiles": len(tiles),
         "tiles_with_signal": None if occupied is None else len(occupied),
+        "occupancy_grid": footprint,
         "gpu_jobs": None if occupied is None else -(-len(occupied) // per_job),
         "tiles_per_job": per_job,
         "gpu_fallback": sized_for_fallback_gpu(cfg),

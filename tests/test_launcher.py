@@ -3432,3 +3432,743 @@ def test_app_v3_recipes_and_autofix_qos():
         "segment": "rtx4090-1week"
     }
     assert not any("'rtx4090-1day' is not one" in e.value for e in at.error)
+
+
+def _html(at) -> str:
+    """The HTML the page holds.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+
+    Returns
+    -------
+    str
+    """
+    return "\n".join(h.proto.body for h in at.get("html"))
+
+
+def _registry(*jobs) -> dict:
+    """The fake cluster's files: the jobs registry.
+
+    Parameters
+    ----------
+    *jobs : dict
+        The jobs, oldest first.
+
+    Returns
+    -------
+    dict
+    """
+    text = "".join(core.registry_line(j) for j in jobs)
+    return {f"{WF}/{core.REGISTRY}": text.encode()}
+
+
+ACTIVE = re.compile(r"\d+ active</span>")  # the header's badge
+
+
+def test_the_header_yaml_button_follows_the_form_at_once():
+    """Enabled by the edit that completes the config, not by the next."""
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/x.czi")
+    at.run()
+    assert at.button(key="hdr_inspect_yaml").disabled
+    at.text_input(key="work_dir").set_value("/scratch/run").run()
+    assert not at.button(key="hdr_inspect_yaml").disabled
+    at.text_input(key="work_dir").set_value("").run()
+    assert at.button(key="hdr_inspect_yaml").disabled
+
+
+def test_the_header_counts_the_runs_in_the_queue():
+    """Every run of this folder's in the queue, not the one shown alone;
+    not another folder's, nor one that ended."""
+    pytest.importorskip("paramiko")
+    jobs = [_job(name=f"r{i}_1", slurm_job=str(40 + i)) for i in range(4)]
+    ssh = _FakeSSH(
+        {
+            "%i|%j": "".join(
+                f"{i}|pw-r|RUNNING|None|1:00|1:00:00|scicore\n"
+                for i in (41, 43, 99)
+            ),
+            "%i %T": "RUNNING\n",
+        },
+        files=_registry(*jobs),
+    )
+    at = _app(
+        ssh,
+        input="/x.czi",
+        work_dir="/scratch/run",
+        alive_elsewhere_1=True,  # another cluster's
+        alive_r0_1=True,  # ended since
+    )
+    at.run()
+    assert not at.exception
+    assert "2 active" in _html(at)
+    ssh.answers.update({"%i|%j": "", "%i %T": "DONE\n"})
+    at.run()
+    assert "pw-header" in _html(at) and not ACTIVE.search(_html(at))
+
+
+def test_the_header_shows_before_a_connection():
+    testing = pytest.importorskip("streamlit.testing.v1")
+    pytest.importorskip("paramiko")
+    at = testing.AppTest.from_file(
+        str(ROOT / "workflow/launcher/app.py"), default_timeout=30
+    )
+    at.session_state["n_active"] = (("u@host:22", WF), 3)
+    at.run()
+    assert "Not connected" in _html(at)
+    assert not ACTIVE.search(_html(at))
+
+
+def test_active_jobs_and_the_queue():
+    jobs = [
+        {"name": "a", "slurm_job": "1"},
+        {"name": "b", "slurm_job": 2},
+        {"name": "c", "pid": "7"},
+    ]
+    queue = core.parse_queue("1|pw-a|PENDING|Priority|0:00|1:00:00|x\n")
+    assert core.alive_in_queue(jobs, queue) == {"a": True, "b": False}
+    state = {"alive_a": True, "alive_b": False, "alive_gone": True}
+    assert core.active_jobs(jobs, state) == 1
+    assert core.active_jobs([], state) == 0
+
+
+def test_job_cards_pick_the_run():
+    """The cards and the `job` list show the same run, whichever is used."""
+    pytest.importorskip("paramiko")
+    jobs = [_job(name=f"run_{i}", slurm_job=str(i)) for i in range(6)]
+    files = _registry(*jobs)
+    at = _app(
+        _FakeSSH({"squeue": "DONE\n"}, files=files),
+        input="/x.czi",
+        work_dir="/scratch/run",
+    )
+    at.run()
+
+    def cards():
+        """The cards' runs, and the one marked.
+
+        Returns
+        -------
+        tuple
+        """
+        names = [
+            at.button(key=f"pw_job_pick_{i}").label.removeprefix("Show run ")
+            for i in range(4)
+        ]
+        (marked,) = re.findall(
+            r'pw-job-card pw-job-card-active"><div [^>]*>([^<]*)', _html(at)
+        )
+        return names, marked
+
+    assert cards() == (["run_5", "run_4", "run_3", "run_2"], "run_5")
+    at.button(key="pw_job_pick_2").click().run()
+    assert not at.exception
+    assert at.selectbox(key="job_pick").value == "run_3"
+    assert cards()[1] == "run_3"
+    # An older one, from the list: it takes the last card.
+    at.selectbox(key="job_pick").set_value("run_0").run()
+    assert cards() == (["run_5", "run_4", "run_3", "run_0"], "run_0")
+    assert at.selectbox(key="job_pick").proto.help
+    # Taken off the list: the newest again.
+    path = f"{WF}/{core.REGISTRY}"
+    files[path] = _registry(*jobs[1:])[path]
+    at.run()
+    assert not at.exception and cards()[1] == "run_5"
+    # A new launch is shown, whatever was picked before.
+    at.selectbox(key="job_pick").set_value("run_2").run()
+    files[path] = _registry(*jobs[1:], _job(name="run_6"))[path]
+    at.run()
+    assert cards()[1] == "run_6"
+
+
+def test_memory_to_ask_for_after_running_out():
+    def step(rule, state, *mems, ran_out=()):
+        """A step tried once per memory of *mems*.
+
+        Parameters
+        ----------
+        rule, state : str
+            Its rule, and how the last attempt stands.
+        *mems : int
+            Each attempt's memory.
+        ran_out : tuple of int
+            The attempts (from 1) that ran out.
+
+        Returns
+        -------
+        dict
+        """
+        tries = [
+            {
+                "attempt": i,
+                "mem_mb": m,
+                "slurm_log": "oom" if i in ran_out else "x",
+            }
+            for i, m in enumerate(mems, 1)
+        ]
+        return {
+            "rule": rule,
+            "state": state,
+            **tries[-1],
+            "earlier": tries[:-1],
+        }
+
+    def killed(attempt):
+        """Why it ended, from its log's name.
+
+        Parameters
+        ----------
+        attempt : dict
+            The attempt.
+
+        Returns
+        -------
+        str or None
+        """
+        return "out of memory" if attempt["slurm_log"] == "oom" else None
+
+    def advise(*steps):
+        """The recommendation for *steps*.
+
+        Parameters
+        ----------
+        *steps : dict
+            The steps.
+
+        Returns
+        -------
+        dict
+        """
+        return core.recommended_memory(list(steps), killed)
+
+    assert advise(step("merge", "done", 64)) == {}
+    assert advise(
+        step("merge", "done", 64, 128, ran_out=(1,)),
+        step("convert", "submitted", 32, 64, ran_out=(1,)),
+        step("prepare", "failed", 10),  # not of memory
+        step("relate", "failed", None, ran_out=(1,)),  # its memory unknown
+    ) == {"merge": 128, "convert": 64}
+    # Every try ran out: more than the last one, which is known not to do.
+    assert advise(step("merge", "failed", 64, 128, 192, ran_out=(1, 2, 3))) == {
+        "merge": 256
+    }
+    # One tile's job worked with less than another ran out at.
+    assert advise(
+        step("segment", "done", 64, 128, ran_out=(1,)),
+        step("segment", "failed", 64, 128, 192, ran_out=(1, 2, 3)),
+    ) == {"segment": 256}
+    # A retry that failed for another reason says nothing of what ran out.
+    found = core.oom_memory(
+        [step("merge", "done", 64, 128, 192, ran_out=(1,))], killed
+    )
+    assert found["merge"]["short"] == 64
+
+
+def test_recommended_memory_never_lowers():
+    resources = {
+        "default": {"mem_mb": 16000},
+        "merge": {"mem_mb": "attempt * 200000"},
+        "convert": {"mem_mb": "attempt * 64000"},
+        "prepare": {"mem_mb": "attempt * 64000 + 8000"},
+        "segment": {},
+    }
+    wanted = dict.fromkeys(
+        ("merge", "convert", "prepare", "segment", "other"), 128000
+    )
+    assert core.raised_memory(resources, wanted) == {
+        "convert": 128000,
+        "segment": 128000,
+        "other": 128000,
+    }
+    # prepare takes the segment memory, but not under its own.
+    import yaml
+
+    text = core.profile_with_overrides(
+        "{}", {"segment": {"mem_mb": 100}, "prepare": {"mem_mb": 300}}
+    )
+    rules = yaml.safe_load(text)["set-resources"]
+    assert rules["prepare"]["mem_mb"] == "attempt * 300"
+    assert rules["segment"]["mem_mb"] == "attempt * 100"
+
+
+def _oom_app(**state):
+    """The app on a run whose convert step ran out of memory at 64 GB.
+
+    Parameters
+    ----------
+    **state
+        Session state.
+
+    Returns
+    -------
+    tuple
+        The fake cluster, and the app.
+    """
+    pytest.importorskip("paramiko")
+    profile = (ROOT / "workflow/profile/slurm/config.yaml").read_bytes()
+    ssh = _FakeSSH(
+        {
+            "sbatch": "123\n",
+            "#partitions": CLUSTER,
+            "%i|%j": "",
+            "squeue": "RUNNING\n",
+            "scripts/status.py": "{}",
+            "grep -E": CONTROLLER_LOG,
+            "201.log": "error: Detected 1 oom_kill event in StepId=201.0\n",
+        },
+        files={
+            f"{WF}/profile/slurm/config.yaml": profile,
+            **_registry(_job(kind="convert")),
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run", **state)
+    at.run()
+    assert not at.exception
+    return ssh, at
+
+
+def _asked(at, column="memory (MB, 1st try)") -> dict:
+    """What Cluster resources' table asks for, per rule.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+    column : str, optional
+        The column.
+
+    Returns
+    -------
+    dict
+    """
+    table = next(d.value for d in at.dataframe if "gres" in d.value.columns)
+    return dict(zip(table["rule"], table[column]))
+
+
+def test_recommended_memory_in_one_click():
+    """From the Jobs tab to Cluster resources, and to the launched profile."""
+    import yaml
+
+    ssh, at = _oom_app()
+    assert _asked(at)["convert"] == 64000
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    assert _asked(at)["convert"] == 128000
+    assert _asked(at)["merge"] == 64000  # the others as they were
+    assert "apply_oom_memory" not in [b.key for b in at.button]
+    assert any("Applied (convert 128 GB)" in c.value for c in at.caption)
+
+    next(r for r in at.radio if r.label == "run mode").set_value(
+        core.SLURM_JOB
+    ).run()
+    next(b for b in at.button if b.label == "Launch").click().run()
+    assert not at.exception
+    (path,) = [p for p in ssh.files if p.endswith("_profile/config.yaml")]
+    rules = yaml.safe_load(ssh.files[path])["set-resources"]
+    assert rules["convert"]["mem_mb"] == "attempt * 128000"
+
+    at.button(key="drop_oom_memory").click().run()
+    assert _asked(at)["convert"] == 64000
+
+
+def test_recommended_memory_stays_with_its_cluster_and_profile():
+    ssh, at = _oom_app()
+    at.button(key="apply_oom_memory").click().run()
+    # The profile was edited on the cluster since: what it says now.
+    path = f"{WF}/profile/slurm/config.yaml"
+    before = ssh.files[path]
+    ssh.files[path] = before + b"\n# mine\n"
+    at.run()
+    assert _asked(at)["convert"] == 64000
+    ssh.files[path] = before
+    at.run()
+    assert _asked(at)["convert"] == 128000
+    # The same shipped profile, on another cluster.
+    at.session_state["ssh_target"] = "u@other:22"
+    at.run()
+    assert _asked(at)["convert"] == 64000
+
+
+def test_recommended_memory_waits_for_a_complete_config():
+    """Applied while no profile is shown: the first shown takes it."""
+    _, at = _oom_app()
+    at.text_input(key="work_dir").set_value("").run()
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    at.text_input(key="work_dir").set_value("/scratch/run").run()
+    assert _asked(at)["convert"] == 128000
+
+
+def test_cells_changed_by_hand_survive_a_fix(monkeypatch):
+    """A fix redraws the table: a larger memory, or a QOS, typed in it
+    before is kept (Streamlit starts a table with new values afresh)."""
+    st = pytest.importorskip("streamlit")
+    typed = {}
+    real = st.data_editor
+
+    def data_editor(rows, **kwargs):
+        """The table, with *typed* in its cells once, as a user would.
+
+        Parameters
+        ----------
+        rows : list of dict
+            The table.
+        **kwargs
+            The widget's.
+
+        Returns
+        -------
+        list of dict
+        """
+        real(rows, **kwargs)
+        if typed and typed.setdefault("key", kwargs["key"]) == kwargs["key"]:
+            return [{**r, **typed["cells"].get(r["rule"], {})} for r in rows]
+        return rows
+
+    monkeypatch.setattr(st, "data_editor", data_editor)
+    _, at = _oom_app()
+    typed["cells"] = {
+        "convert": {"memory (MB, 1st try)": 300000},
+        "merge": {"qos": "1week"},
+    }
+    at.run()
+    at.button(key="apply_oom_memory").click().run()
+    assert not at.exception
+    assert _asked(at)["convert"] == 300000
+    assert _asked(at, "qos")["merge"] == "1week"
+
+
+CHANNELS_INFO = {
+    "store": "/scratch/run/image.zarr",
+    "axes": "czyx",
+    "shape": [2, 40, 2048, 2048],
+    "channels": 2,
+    "n_z": 40,
+    "z_slice": None,
+    "voxel_um": {"z": 0.5, "y": 0.1, "x": 0.1},
+    "level": 1,
+    "region": None,
+    "pictures": ["/p/channel_0.png", "/p/channel_1.png"],
+}
+
+
+def _channels_app(info=CHANNELS_INFO, answers=None, **state):
+    """The app with the channels of a converted image shown.
+
+    Parameters
+    ----------
+    info : dict
+        The report of the whole image.
+    answers : dict, optional
+        More answers, by command, tried first.
+    **state
+        Session state.
+
+    Returns
+    -------
+    tuple
+        The fake cluster, and the app.
+    """
+    pytest.importorskip("paramiko")
+    import io
+
+    from PIL import Image
+
+    def png(value):
+        """A plain 256 x 256 picture.
+
+        Parameters
+        ----------
+        value : int
+            Its gray level.
+
+        Returns
+        -------
+        bytes
+        """
+        buffer = io.BytesIO()
+        Image.new("L", (256, 256), value).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    zoomed = {
+        **info,
+        "level": 0,
+        "region": [0.4375, 0.5625, 0.4375, 0.5625],
+        "pictures": ["/p/channel_0_zoom.png", "/p/channel_1_zoom.png"],
+    }
+    plane = {
+        **info,
+        "z_slice": 7,
+        "pictures": ["/p/channel_0_z7.png", "/p/channel_1_z7.png"],
+    }
+    ssh = _FakeSSH(
+        {
+            **(answers or {}),
+            "--region": json.dumps(zoomed),
+            "--z-slice": json.dumps(plane),
+            "scripts/channels.py": json.dumps(info),
+        },
+        files={
+            p: png(10 * i)
+            for i, p in enumerate(
+                info["pictures"] + zoomed["pictures"] + plane["pictures"], 1
+            )
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run", **state)
+    at.run()
+    at.button(key="show_channels").click().run()
+    assert not at.exception
+    return ssh, at
+
+
+def _captions(at) -> list[str]:
+    """The pictures' captions.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+
+    Returns
+    -------
+    list of str
+    """
+    return [
+        i.caption
+        for e in at.main
+        if type(e).__name__ == "Image"
+        for i in e.proto.imgs
+    ]
+
+
+def test_channels_at_one_z_plane():
+    ssh, at = _channels_app()
+    asked = [c for c in ssh.commands if "channels.py" in c]
+    # An older workflow knows no --z-slice: never sent for the maximum.
+    assert len(asked) == 1 and "--z-slice" not in asked[0]
+    mode = next(s for s in at.selectbox if s.label == "z shown")
+    assert mode.value == "MIP (max over z)" and mode.proto.help
+    mode.set_value("One z plane").run()
+    next(s for s in at.slider if s.label == "z plane").set_value(7).run()
+    # Not read yet: the pictures are said to be what they are.
+    assert _captions(at) == ["channel 0", "channel 1"]
+    assert any("show the max over z" in c.value for c in at.caption)
+    at.button(key="show_plane").click().run()
+    assert not at.exception
+    assert any("--z-slice 7" in c for c in ssh.commands)
+    assert _captions(at) == ["channel 0, z plane 7", "channel 1, z plane 7"]
+    at.button(key="zoom_channels").click().run()
+    (zoom,) = [c for c in ssh.commands if "--region" in c]
+    assert "--z-slice 7" in zoom
+    # Back to the maximum: its pictures, not the plane's.
+    next(s for s in at.selectbox if s.label == "z shown").set_value(
+        "MIP (max over z)"
+    ).run()
+    assert _captions(at)[:2] == ["channel 0", "channel 1"]
+
+
+@pytest.mark.parametrize("change", ["old", "flat"])
+def test_channels_without_a_choice_of_z(change):
+    """An older workflow (no `n_z`), and a 2-D image: the maximum only."""
+    info = {k: v for k, v in CHANNELS_INFO.items() if k != "n_z"}
+    if change == "flat":
+        info |= {"n_z": 1, "axes": "cyx", "shape": [2, 2048, 2048]}
+    _, at = _channels_app(info)
+    assert not [s for s in at.selectbox if s.label == "z shown"]
+    said = any("needs a newer workflow" in c.value for c in at.caption)
+    assert said == (change == "old")
+
+
+def test_an_older_channels_script_refuses_the_plane():
+    refused = (
+        "usage: channels.py [-h] [--json] config\n"
+        "channels.py: error: unrecognized arguments: --z-slice 20\n"
+    )
+    assert "does not know --z-slice" in core.explain_remote_error(refused)
+    _, at = _channels_app(answers={"--z-slice": ""})
+    # An empty answer, as the refusal's stdout is: said, the maximum stays.
+    ssh = at.session_state["ssh_client"]
+    ssh.answers["--z-slice"] = refused
+    next(s for s in at.selectbox if s.label == "z shown").set_value(
+        "One z plane"
+    ).run()
+    at.button(key="show_plane").click().run()
+    assert not at.exception
+    assert any("does not know --z-slice" in w.value for w in at.warning)
+    assert _captions(at) == ["channel 0", "channel 1"]
+
+
+def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
+    """Its diameter and overlap, at the picture's scale; and the choice
+    survives its segmentation being removed."""
+    import ui_style as ui
+
+    drawn = []
+    real = ui.composite_channel_image
+
+    def spy(pictures, **kwargs):
+        """Keep what the ruler is given.
+
+        Parameters
+        ----------
+        pictures : list of bytes
+            The channels.
+        **kwargs
+            The ruler's sizes.
+
+        Returns
+        -------
+        bytes
+        """
+        drawn.append(kwargs)
+        return real(pictures, **kwargs)
+
+    monkeypatch.setattr(ui, "composite_channel_image", spy)
+    _, at = _channels_app(
+        run_kind=core.RUN_KINDS[1], n_segs=3, s0_cpd=30.0, s2_cpd=80.0
+    )
+    at.text_input(key="s2_ov").set_value("12").run()
+    ruler = next(s for s in at.selectbox if s.label == "ruler for")
+    assert ruler.disabled and ruler.proto.help  # no composite yet
+    assert ruler.options == [
+        "1 · nuclei_labels",
+        "2 · cyto_labels",
+        "3 · cilia_labels",
+    ]
+    next(
+        c for c in at.checkbox if c.label == "Composite fluorescence view"
+    ).check().run()
+    at.button(key="zoom_channels").click().run()
+    assert drawn[-1]["diameter_px"] == 30.0 and drawn[-1]["overlap_px"] is None
+    next(s for s in at.selectbox if s.label == "ruler for").set_value(2).run()
+    assert not at.exception
+    assert drawn[-1]["diameter_px"] == 80.0 and drawn[-1]["overlap_px"] == 12
+    assert drawn[-1]["scale"] == 1.0
+    at.number_input(key="n_segs").set_value(2).run()
+    assert not at.exception
+    assert next(s for s in at.selectbox if s.label == "ruler for").value == 0
+    assert drawn[-1]["diameter_px"] == 30.0
+    # One segmentation: nothing to pick.
+    at.button_group[0].set_value(core.RUN_KINDS[0]).run()
+    assert not at.exception
+    assert not [s for s in at.selectbox if s.label == "ruler for"]
+
+
+def test_the_ruler_is_drawn_at_the_pictures_scale():
+    """A circle of the diameter in image pixels, whatever level is read."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    import ui_style as ui
+
+    region = (0.25, 0.75, 0.25, 0.75)
+    assert core.picture_scale([2, 40, 2048, 2048], region, 1024) == 1.0
+    assert core.picture_scale([2, 40, 2048, 2048], region, 256) == 0.25
+
+    def width(diameter, scale):
+        """How wide the circle is drawn.
+
+        Parameters
+        ----------
+        diameter, scale : float
+            As :func:`ui_style.composite_channel_image` takes them.
+
+        Returns
+        -------
+        int
+        """
+        buffer = io.BytesIO()
+        Image.new("L", (400, 400)).save(buffer, format="PNG")
+        drawn = np.asarray(
+            Image.open(
+                io.BytesIO(
+                    ui.composite_channel_image(
+                        [buffer.getvalue()], diameter_px=diameter, scale=scale
+                    )
+                )
+            )
+        )
+        columns = np.flatnonzero((drawn[..., 2] > 100).any(axis=0))
+        return int(columns[-1] - columns[0]) + 1
+
+    assert abs(width(60, 1.0) - 60) <= 2
+    assert abs(width(240, 0.25) - 60) <= 2
+    assert abs(width(300, 1.0) - 300) <= 2  # large: not drawn smaller
+
+
+def test_occupancy_map_shows_where_the_signal_is():
+    import ui_style as ui
+
+    def lit(html):
+        """The cells of a card, True when green.
+
+        Parameters
+        ----------
+        html : str
+            The card.
+
+        Returns
+        -------
+        list of bool
+        """
+        return [
+            c == "sig" for c in re.findall(r"pw-occ-cell pw-occ-(\w+)", html)
+        ]
+
+    plan = {"grid": [3, 2, 3], "tiles": 18, "tiles_with_signal": 4}
+    cells = [[True, False, False], [False, False, True]]
+    real = ui.tile_occupancy_grid_html([{**plan, "occupancy_grid": cells}])
+    assert lit(real) == [True, False, False, False, False, True]
+    assert "4 / 18 signal tiles" in real and "its z tiles" in real
+    coarse = ui.tile_occupancy_grid_html(
+        [{**plan, "grid": [3, 4, 6], "occupancy_grid": cells}]
+    )
+    assert "neighbouring tiles it groups" in coarse
+    # An older report, or a grid that is not one: the share, said so.
+    share = ui.tile_occupancy_grid_html([plan])
+    assert sum(lit(share)) == 1 and "not where they are" in share
+    for bad in (
+        [],
+        [[]],
+        [[True], [True, False]],
+        ["ab"],
+        [["<b>"]],
+        {"a": 1},
+        [[True] * 500],
+    ):
+        assert (
+            ui.tile_occupancy_grid_html([{**plan, "occupancy_grid": bad}])
+            == share
+        )
+    # Every tile runs, or nothing is known: no map claims otherwise.
+    every = ui.tile_occupancy_grid_html(
+        [{**plan, "occupancy_grid": cells}], skip_empty=False
+    )
+    assert all(lit(every)) and "18 / 18" in every
+    unknown = ui.tile_occupancy_grid_html([{**plan, "tiles_with_signal": None}])
+    assert not any(lit(unknown)) and "signal tiles" not in unknown
+    # One map per segmentation, each named.
+    two = ui.tile_occupancy_grid_html(
+        [
+            {**plan, "label_name": "a<b"},
+            {**plan, "label_name": "c", "occupancy_grid": cells},
+        ]
+    )
+    assert "a&lt;b" in two and "map: c" in two and len(lit(two)) == 12
+
+
+def test_the_theme_defines_the_colors_it_uses():
+    """Streamlit defines none on its page: borders and marks were lost."""
+    import ui_style as ui
+
+    css = ui.theme_css("#22C55E")
+    used = set(re.findall(r"var\((--[\w-]+)\)", css))
+    assert used and not {v for v in used if f"  {v}: " not in css}
+    assert "--primary-color: #22C55E;" in css
+    assert "red;}" not in ui.theme_css("red;} body {")

@@ -69,20 +69,35 @@ while connected; **Disconnect** closes it.
     work_dir or a PSF instead of typing it. A folder of single-plane TIFFs
     is picked with *Use this folder's TIFFs as one image*, which also
     guesses its `sequence_pattern` from the file names.
+
+    This *Cluster & SSH* drawer starts folded once you are connected with a
+    workflow folder chosen; the arrow at the top left opens it. The bar at the top of the page keeps the essentials: the
+    image, the free CPUs of the GPU partitions, how many of your launched
+    runs are active (running or waiting in the queue), the connection, and
+    **Inspect YAML**, every config file the form would upload, as it is now.
 2. **1 · Configure**: start from a template or a past run's config if you
    like (*Save as template* keeps the settings for the next image), then one
    segmentation, or several with the relations between them
    (the form of a [multi config](snakemake.md#several-segmentations-and-their-relations)).
    Settings mean the same as in the [config](snakemake.md#2-configure). The
    form validates as you type and shows the configs it will upload.
+   **Lab recipes** fill the form in one click for a usual case (organoid
+   cilia and cells, PlantSeg membranes, fast 2-D nuclei, DoG puncta) and
+   keep your image and work_dir. Under *Image*,
+   [**See the channels**](#see-the-channels) shows the converted image.
 3. **2 · Plan & launch**: the pixi **environment** is chosen from the config
    (`plantseg` for PlantSeg, `cuda12` for GPU steps). **Cluster resources**
    shows what each step asks SLURM for, lets you change it for one run, and
    checks it against the cluster and your account as you change it.
+   **Auto-fix QOS** switches each step whose QOS would be refused, or is
+   too short for its runtime, to the shortest one that fits.
    **Check and plan** runs [`pixi run check`](snakemake.md#3-run) on the
    cluster: every problem the run would hit and, once the image is
    converted (*Convert only*), tiles, GPU jobs and the size of the
-   result; *Try it on a GPU* runs a short SLURM job that draws one
+   result, with a map of the tiles that hold signal, per segmentation:
+   the image seen from above, a cell green when at least one of the tiles
+   it stands for is segmented (a large grid is grouped into at most 32
+   cells a side). *Try it on a GPU* runs a short SLURM job that draws one
    segmented tile per segmentation, to judge the settings by, and adds the
    hours (it shows in **3 · Jobs**). It also
    says what Launch will do to each segmentation: segment it, continue it
@@ -97,7 +112,8 @@ while connected; **Disconnect** closes it.
    *Submit — controller on the login node*, there), so you can close the
    browser; *Change the controller job* sets its time, memory, partition,
    QOS and account. Launching the same settings again resumes.
-4. **3 · Jobs**: every launch, from any browser: its state, progress per
+4. **3 · Jobs**: every launch, from any browser: click one of the latest
+   runs' cards, or pick any run in the *job* list. Its state, progress per
    segmentation, then the results (object counts, seam report, relation
    workbooks to download); **Stop**, **Unlock** after a killed run,
    **Relaunch**, **Cancel jobs** for its SLURM jobs. **View in
@@ -112,7 +128,42 @@ while connected; **Disconnect** closes it.
    tunnel. The single xy panel is the fast view: side views read every
    plane of their strip.
 
-**Simple or Advanced.** A switch at the top of *1 · Configure* sets how
+### See the channels
+
+Once the image is converted (*Convert only*), **Show** draws each channel
+and gives the voxel size, to pick the channels and a diameter by:
+
+- *z shown*: the maximum over z (*MIP*), or *One z plane*: pick the plane,
+  then **Show this plane**. A workflow on the cluster too old for it shows
+  the maximum only, and says so.
+- *zoom* and the two position sliders, then **Show this region**: that
+  region alone, from the pyramid level that draws it in full detail, at the
+  z chosen above.
+- *Composite fluorescence view* blends the channels in false color. On the
+  zoom, the *Calibrated ruler* draws the Cellpose diameter (blue circle),
+  the tile overlap around it (red circle, when `overlap` is a number of
+  pixels) and a scale bar. With several segmentations, *ruler for* picks
+  whose diameter and overlap.
+
+### When a run fails
+
+*3 · Jobs* sums up what went wrong above the failed steps' logs:
+
+- **Out of memory.** A step that SLURM ended for its memory is listed with
+  what ran out, what its retry got, and what to ask for next time. **Apply
+  recommended memory to Cluster resources** puts that in *2 · Plan &
+  launch*, for the launches from this page: it never lowers a larger value
+  you set, stays with this cluster and profile, and **Undo** takes it back.
+  **Relaunch** repeats the run's own command, with the memory it had:
+  launch from *2 · Plan & launch* to use the new one (it resumes too).
+- **Directory locked.** After a killed run, **Unlock & Relaunch** does
+  both.
+- **Load config into 1 · Configure** puts the run's settings back in the
+  form.
+
+### Simple or Advanced
+
+A switch at the top of *1 · Configure* sets how
 much of the form shows. *Simple*, the default, keeps what a first run
 needs (image, work_dir, label name, channel, the method and its main
 settings) and hides the tuning settings that are automatic or off by
@@ -148,4 +199,6 @@ configs you can also run from a terminal, the `multi.yaml` with
 | `Directory cannot be locked` | Released by itself at the next launch once the killed run's jobs have left the queue; otherwise **Unlock** it in **3 · Jobs**, then **Relaunch**. |
 | A job never starts, empty log | Its runtime is over the QOS's or the partition's limit: fix what **Cluster resources** flags in *Plan & launch*; **3 · Jobs** says it too for a job stuck in the queue. |
 | `needs 'plantseg'` / `needs 'cupy'` | The run starts in the wrong pixi environment: pick the one *Environment* suggests. |
+| A step runs out of memory | **Apply recommended memory** in **3 · Jobs**, then **Launch** again (see [when a run fails](#when-a-run-fails)). |
+| `the workflow on the cluster does not know --z-slice` | The cluster's clone is older than the launcher: *Update it* in the sidebar. |
 | Job `DONE` at once | The controller failed at startup; its log in **3 · Jobs** says why. |

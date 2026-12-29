@@ -10,6 +10,7 @@ so both dark and light themes preserve legible contrast.
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 # Fluorescence-inspired channel accent colors for the live DAG nodes.
@@ -93,26 +94,48 @@ def _svg_dot(size: int = 10) -> str:
     )
 
 
-def theme_css() -> str:
+def theme_css(primary: str | None = None) -> str:
     """Return the global stylesheet injected once at launcher startup.
 
-    Uses Streamlit's own theme custom properties (`--background-color`,
-    `--secondary-background-color`, `--text-color`, `--primary-color`) so
-    both dark and light modes render cleanly. Never emits `.st-key-advanced_`
-    selectors so `launcher_core.simple_style` remains isolated.
+    Streamlit gives its page no theme custom properties, so the ones used
+    here (`--background-color`, `--secondary-background-color`,
+    `--text-color`, `--primary-color`) are defined from the text color the
+    page inherits, over transparency: both dark and light modes render
+    cleanly. Never emits `.st-key-advanced_` selectors so
+    `launcher_core.simple_style` remains isolated.
+
+    Parameters
+    ----------
+    primary : str, optional
+        The theme's primary color, `#rrggbb` (default, or if it is not
+        one: Streamlit's own).
 
     Returns
     -------
     str
         A `<style>` block ready for `st.html`.
     """
-    return """<style>
+    if not re.fullmatch(r"#[0-9a-fA-F]{3,8}", primary or ""):
+        primary = "#ff4b4b"
+    variables = (
+        ":root {\n"
+        f"  --primary-color: {primary};\n"
+        "  --text-color: currentColor;\n"
+        "  --background-color: transparent;\n"
+        "  --secondary-background-color: "
+        "color-mix(in srgb, currentColor 4%, transparent);\n"
+        "}\n"
+    )
+    return (
+        f"<style>\n{variables}"
+        + """
 /* Keep live auto-refresh regions crisp instead of dimming while redrawing. */
 [data-stale='true'] { opacity: 1 !important; transition: none !important; }
 
 /* Subtle HPC workbench spacing and typography polish. */
 .block-container {
-  padding-top: 1.15rem !important;
+  /* Under Streamlit's own toolbar (3.75rem), which hid the header. */
+  padding-top: 4.25rem !important;
   padding-bottom: 2.25rem !important;
   max-width: 1440px !important;
 }
@@ -567,8 +590,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .pw-occ-cell {
-  height: 20px;
-  border-radius: 4px;
+  height: var(--pw-occ-h, 20px);
+  border-radius: min(4px, 20%);
   border: 1px solid transparent;
 }
 
@@ -611,6 +634,39 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   display: flex;
   flex-direction: column;
   gap: 0.24rem;
+}
+
+/* The whole card is the button: it lies over it, unseen, so clicks, the
+   keyboard and screen readers all reach a real one. */
+[class*="st-key-pw_job_card_"] {
+  position: relative;
+}
+
+[class*="st-key-pw_job_card_"] .pw-job-cards {
+  margin: 0;
+}
+
+[class*="st-key-pw_job_pick_"] {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 0;
+  z-index: 1;
+}
+
+[class*="st-key-pw_job_pick_"] * {
+  height: 100%;
+  width: 100%;
+}
+
+[class*="st-key-pw_job_card_"]:hover .pw-job-card {
+  border-color: color-mix(in srgb, var(--primary-color) 60%, transparent);
+}
+
+[class*="st-key-pw_job_card_"]:focus-within .pw-job-card {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
 }
 
 .pw-job-card-active {
@@ -669,6 +725,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   }
 }
 </style>"""
+    )
 
 
 def brand_header_html(
@@ -1340,13 +1397,175 @@ def layer_stack_html(segs: list[dict[str, Any]]) -> str:
     return '<div class="pw-layer-stack" role="list">' + "".join(rows) + "</div>"
 
 
+# The most cells an occupancy grid may have on a side: check.py sends fewer,
+# so a larger one is not its own.
+_OCC_MAX_SIDE = 64
+
+
+def _occupancy_cells(value: Any) -> list[list[bool]] | None:
+    """A plan's `occupancy_grid`, if it is one.
+
+    Parameters
+    ----------
+    value : object
+        What the report holds: rows of booleans, or nothing in the report
+        of an older workflow.
+
+    Returns
+    -------
+    list of list of bool or None
+        None unless it is a rectangle of booleans of a sane size.
+    """
+    if not isinstance(value, list) or not 0 < len(value) <= _OCC_MAX_SIDE:
+        return None
+    if not all(isinstance(row, list) for row in value):
+        return None
+    width = len(value[0])
+    if not 0 < width <= _OCC_MAX_SIDE:
+        return None
+    if any(len(row) != width for row in value):
+        return None
+    if not all(isinstance(cell, bool) for row in value for cell in row):
+        return None
+    return value
+
+
+def _centered_cells(rows: int, cols: int, share: float) -> list[list[bool]]:
+    """Cells lit from the middle out: how many, not where.
+
+    Parameters
+    ----------
+    rows, cols : int
+        The grid's size.
+    share : float
+        The share of the cells to light, in [0, 1].
+
+    Returns
+    -------
+    list of list of bool
+    """
+    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
+    order = sorted(
+        range(rows * cols),
+        key=lambda i: ((i // cols - cy) ** 2 + (i % cols - cx) ** 2, i),
+    )
+    lit = set(order[: round(rows * cols * share)])
+    return [[r * cols + c in lit for c in range(cols)] for r in range(rows)]
+
+
+def _occupancy_card_html(
+    plan: dict[str, Any],
+    title: str,
+    *,
+    empty_threshold: float | None,
+    skip_empty: bool,
+) -> str:
+    """One segmentation's tile occupancy card.
+
+    Parameters
+    ----------
+    plan : dict
+        Its plan, from `check.py`.
+    title : str
+        The card's heading.
+    empty_threshold : float or None
+        Configured `empty_threshold` (None means automatic Otsu).
+    skip_empty : bool
+        Whether empty-tile skipping is enabled.
+
+    Returns
+    -------
+    str
+        HTML, or `""` when *plan* lacks grid/tiles.
+    """
+    grid = plan.get("grid")
+    total = int(plan.get("tiles") or 0)
+    if not grid or total <= 0:
+        return ""
+    if len(grid) >= 2:
+        ny, nx = max(1, int(grid[-2])), max(1, int(grid[-1]))
+    else:
+        ny, nx = 1, max(1, int(grid[0]))
+    sig_raw = plan.get("tiles_with_signal")
+    if skip_empty and sig_raw is not None:
+        sig = max(0, min(total, int(sig_raw)))
+    else:
+        sig = total
+    known = not skip_empty or sig_raw is not None
+    # With skipping off every tile runs, wherever the signal is.
+    cells = (
+        _occupancy_cells(plan.get("occupancy_grid"))
+        if skip_empty and sig_raw is not None
+        else None
+    )
+    columns, size = "minmax(0, 1fr)", ""
+    if cells is not None:
+        # Square cells, smaller the more there are: a map, not a chart.
+        px = max(7, min(22, 280 // max(len(cells), len(cells[0]))))
+        columns, size = f"{px}px", f"gap:2px;--pw-occ-h:{px}px;"
+        # The counts are of tiles; a cell is a column of them, or more.
+        grouped = len(cells) < ny or len(cells[0]) < nx
+        note = (
+            "seen from above: a green cell holds signal in at least one of "
+            + ("the neighbouring tiles it groups" if grouped else "its z tiles")
+        )
+    else:
+        rows, cols = min(8, ny), min(12, nx)
+        cells = _centered_cells(rows, cols, sig / total if known else 0.0)
+        if not known:
+            note = "where the signal is is not known yet"
+        elif not skip_empty:
+            note = "every tile is segmented"
+        else:
+            note = "how many tiles, not where they are"
+    if not skip_empty:
+        pill_cls, pill_txt = "pw-chip-neutral", "skip_empty off"
+    elif empty_threshold is None:
+        pill_cls, pill_txt = "pw-chip-info", "Otsu (auto)"
+    else:
+        pill_cls, pill_txt = "pw-chip-info", f"thr {empty_threshold:g}"
+    skipped = max(0, total - sig)
+    pct = round(100 * skipped / total)
+    foot = (
+        f"<span>{sig:,} / {total:,} signal tiles</span>"
+        f"<span>{skipped:,} skipped ({pct}% GPU saved)</span>"
+        if known
+        else f"<span>{total:,} tiles</span><span>no occupancy map yet</span>"
+    )
+    return (
+        '<div class="pw-occ-card">'
+        '<div class="pw-occ-head">'
+        f"<strong>{_esc(title)}</strong>"
+        f'<span class="pw-chip {pill_cls} pw-num">{_esc(pill_txt)}</span>'
+        "</div>"
+        f'<div class="pw-occ-grid" role="img" aria-label="{_esc(note)}" '
+        f'style="{size}grid-template-columns:repeat({len(cells[0])}, '
+        f'{columns});">'
+        + "".join(
+            '<div class="pw-occ-cell pw-occ-sig"></div>'
+            if cell
+            else '<div class="pw-occ-cell pw-occ-empty"></div>'
+            for row in cells
+            for cell in row
+        )
+        + "</div>"
+        f'<div class="pw-occ-foot"><span>{_esc(note)}</span></div>'
+        f'<div class="pw-occ-foot">{foot}</div>'
+        "</div>"
+    )
+
+
 def tile_occupancy_grid_html(
     plans: list[dict[str, Any]],
     *,
     empty_threshold: float | None = None,
     skip_empty: bool = True,
 ) -> str:
-    """Render a visual tile occupancy map from `check.py` plan stats.
+    """Render a tile occupancy map per plan of a `check.py` report.
+
+    The map is the real one, seen from above, when the plan has an
+    `occupancy_grid`; else (an older workflow on the cluster) only the
+    share of tiles with signal, drawn from the middle out.
 
     Parameters
     ----------
@@ -1360,64 +1579,20 @@ def tile_occupancy_grid_html(
     Returns
     -------
     str
-        HTML card safe for `st.html`, or `""` when *plans* lacks grid/tiles.
+        HTML cards safe for `st.html`, or `""` when *plans* lacks
+        grid/tiles.
     """
-    if not plans:
-        return ""
-    first = plans[0]
-    grid = first.get("grid")
-    total = int(first.get("tiles") or 0)
-    if not grid or total <= 0:
-        return ""
-    if len(grid) >= 2:
-        ny, nx = max(1, int(grid[-2])), max(1, int(grid[-1]))
-    else:
-        ny, nx = 1, max(1, int(grid[0]))
-    cols = min(12, nx)
-    rows = min(8, ny)
-    n_cells = rows * cols
-    sig_raw = first.get("tiles_with_signal")
-    if skip_empty and sig_raw is not None:
-        sig = max(0, min(total, int(sig_raw)))
-    else:
-        sig = total
-    active_cells = round(n_cells * sig / total) if total else 0
-    # Place active cells clustered near the center to mimic a specimen footprint.
-    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
-    order = sorted(
-        range(n_cells),
-        key=lambda i: ((i // cols - cy) ** 2 + (i % cols - cx) ** 2, i),
-    )
-    active_set = set(order[:active_cells])
-    cells = [
-        '<div class="pw-occ-cell pw-occ-sig"></div>'
-        if i in active_set
-        else '<div class="pw-occ-cell pw-occ-empty"></div>'
-        for i in range(n_cells)
-    ]
-    if not skip_empty:
-        pill_cls, pill_txt = "pw-chip-neutral", "skip_empty off"
-    elif empty_threshold is None:
-        pill_cls, pill_txt = "pw-chip-info", "Otsu (auto)"
-    else:
-        pill_cls, pill_txt = "pw-chip-info", f"thr {empty_threshold:g}"
-    skipped = max(0, total - sig)
-    pct = round(100 * skipped / total) if total else 0
-    return (
-        '<div class="pw-occ-card">'
-        '<div class="pw-occ-head">'
-        "<strong>Tile occupancy map</strong>"
-        f'<span class="pw-chip {pill_cls} pw-num">{_esc(pill_txt)}</span>'
-        "</div>"
-        f'<div class="pw-occ-grid" '
-        f'style="grid-template-columns:repeat({cols}, minmax(0, 1fr));">'
-        + "".join(cells)
-        + "</div>"
-        '<div class="pw-occ-foot">'
-        f"<span>{sig:,} / {total:,} signal tiles</span>"
-        f"<span>{skipped:,} skipped ({pct}% GPU saved)</span>"
-        "</div>"
-        "</div>"
+    title = "Tile occupancy map"
+    return "".join(
+        _occupancy_card_html(
+            plan,
+            f"{title}: {plan.get('label_name') or f'segmentation {i}'}"
+            if len(plans) > 1
+            else title,
+            empty_threshold=empty_threshold,
+            skip_empty=skip_empty,
+        )
+        for i, plan in enumerate(plans, 1)
     )
 
 
@@ -1464,6 +1639,29 @@ def slurm_guardrail_html(
     )
 
 
+def recent_jobs(n_jobs: int, selected_idx: int = 0, limit: int = 4) -> list:
+    """Which jobs get a card: the newest, and the selected one if older.
+
+    Parameters
+    ----------
+    n_jobs : int
+        How many jobs there are, newest first.
+    selected_idx : int, optional
+        Index of the selected one (default 0).
+    limit : int, optional
+        The most cards (default 4).
+
+    Returns
+    -------
+    list of int
+        Indices.
+    """
+    indices = list(range(min(limit, n_jobs)))
+    if 0 <= selected_idx < n_jobs and selected_idx not in indices:
+        indices[-1] = selected_idx
+    return indices
+
+
 def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     """Render up to 4 recent runs as a compact selection summary strip.
 
@@ -1472,7 +1670,7 @@ def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     jobs : list of dict
         Registry job entries (newest first).
     selected_idx : int, optional
-        Index of the currently selected job (default 0).
+        Index of the currently selected job (default 0); -1 for none.
 
     Returns
     -------
@@ -1481,11 +1679,8 @@ def job_cards_html(jobs: list[dict[str, Any]], selected_idx: int = 0) -> str:
     """
     if not jobs:
         return ""
-    indices = list(range(min(4, len(jobs))))
-    if 0 <= selected_idx < len(jobs) and selected_idx not in indices:
-        indices[-1] = selected_idx
     cards: list[str] = []
-    for idx in indices:
+    for idx in recent_jobs(len(jobs), selected_idx):
         job = jobs[idx]
         active = " pw-job-card-active" if idx == selected_idx else ""
         kind = str(job.get("kind") or "run")
@@ -1551,12 +1746,34 @@ def failure_diagnostic_html(
     )
 
 
+def picture_width(picture: bytes) -> int:
+    """A picture's width.
+
+    Parameters
+    ----------
+    picture : bytes
+        A PNG.
+
+    Returns
+    -------
+    int
+        In pixels.
+    """
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(picture)) as image:
+        return image.width
+
+
 def composite_channel_image(
     pictures: list[bytes],
     *,
     diameter_px: float | None = None,
     overlap_px: float | None = None,
     voxel_xy_um: float | None = None,
+    scale: float = 1.0,
 ) -> bytes:
     """Blend grayscale channel PNGs into a fluorescence composite PNG.
 
@@ -1570,6 +1787,10 @@ def composite_channel_image(
         Calibrated tile overlap halo width to draw around the diameter circle.
     voxel_xy_um : float or None, optional
         Lateral pixel size in µm for drawing a bottom-left scale bar.
+    scale : float, optional
+        Picture pixels per image pixel (default 1.0): the diameter, the
+        overlap and the voxel size are the image's, and a picture drawn
+        from a coarser pyramid level has fewer pixels.
 
     Returns
     -------
@@ -1618,13 +1839,14 @@ def composite_channel_image(
     draw = ImageDraw.Draw(img)
 
     if (diameter_px and diameter_px > 0) or (overlap_px and overlap_px > 0):
-        diam = float(diameter_px or 0.0)
-        ov = float(overlap_px or 0.0)
-        max_r = max(8.0, min(w, h) * 0.18)
-        d_r = min(diam / 2.0, max_r) if diam > 0 else 0.0
-        o_r = min(d_r + ov, max_r * 1.45) if ov > 0 else 0.0
-        cx = int(max(o_r, d_r, 12) + 12)
-        cy = int(max(o_r, d_r, 12) + 12)
+        d_r = float(diameter_px or 0.0) * scale / 2.0
+        ov = float(overlap_px or 0.0) * scale
+        o_r = d_r + ov if ov > 0 else 0.0
+        # In the corner, or centred once it would not fit there: always at
+        # its true size, cut by the picture's edge if it must be.
+        margin = max(o_r, d_r, 12) + 12
+        cx = int(margin if 2 * margin <= w else w / 2)
+        cy = int(margin if 2 * margin <= h else h / 2)
         if o_r > 0:
             draw.ellipse(
                 [cx - o_r, cy - o_r, cx + o_r, cy + o_r],
@@ -1640,13 +1862,14 @@ def composite_channel_image(
 
     if voxel_xy_um and voxel_xy_um > 0:
         target_um = None
-        for cand in (10, 25, 50, 100, 250):
-            px = cand / voxel_xy_um
+        um_per_px = voxel_xy_um / scale
+        for cand in (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000):
+            px = cand / um_per_px
             if w * 0.08 <= px <= w * 0.30:
                 target_um = cand
                 break
         if target_um is not None:
-            bar_px = max(16, int(round(target_um / voxel_xy_um)))
+            bar_px = max(1, int(round(target_um / um_per_px)))
             x0, y0 = 14, h - 18
             draw.rectangle([x0, y0, x0 + bar_px, y0 + 3], fill=(248, 250, 252))
             draw.text(

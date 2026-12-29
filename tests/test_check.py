@@ -470,3 +470,162 @@ def test_a_multi_runs_pinned_tile_shape_is_no_change(tmp_path):
     )
     effect = check.launch_effect(with_defaults(cfg), None, {})
     assert effect["changes"] == ["tile_shape: [8, 32, 32] -> 'auto'"]
+
+
+def test_plan_says_where_the_tiles_with_signal_are(tmp_path):
+    """`occupancy_grid`: the tiles the run segments, seen from above."""
+    (tmp_path / "w").mkdir()
+    store = _converted(tmp_path / "w", with_occupancy=False)
+    plan = check.check(_config(tmp_path))["segmentations"][0]["plan"]
+    assert plan["occupancy_grid"] is None  # not known yet
+    from patchworks import build_occupancy_map
+
+    build_occupancy_map(store, level=0, block=(4, 16, 16))
+    report = check.check(_config(tmp_path, tile_shape=[4, 32, 32]))
+    plan = report["segmentations"][0]["plan"]
+    # In both z tiles of the first column: one cell of the map.
+    assert plan["grid"] == [2, 2, 2] and plan["tiles_with_signal"] == 2
+    assert plan["occupancy_grid"] == [[True, False], [False, False]]
+    assert json.loads(json.dumps(report))  # plain booleans
+    # Every tile runs: where the signal is decides nothing.
+    plan = check.check(_config(tmp_path, skip_empty=False))["segmentations"][0][
+        "plan"
+    ]
+    assert plan["occupancy_grid"] is None and plan["tiles_with_signal"] == 4
+
+
+def test_occupancy_footprint_stays_small_and_loses_no_signal():
+    import _pw
+
+    occupancy = np.zeros((3, 200, 70), dtype=bool)
+    occupancy[2, 199, 69] = True
+    cells = _pw.occupancy_footprint(occupancy)
+    assert (len(cells), len(cells[0])) == (29, 10)  # 7 tiles a side per cell
+    assert sum(map(sum, cells)) == 1 and cells[-1][-1] is True
+    flat = np.array([[False, True]])  # a 2-D image's tiles
+    assert _pw.occupancy_footprint(flat) == [[False, True]]
+
+
+def _channels_json(monkeypatch, capsys, path, *args):
+    """What `channels.py --json` reports.
+
+    Parameters
+    ----------
+    monkeypatch, capsys : fixture
+        pytest's.
+    path : Path
+        The config.
+    *args : str
+        More arguments.
+
+    Returns
+    -------
+    dict
+    """
+    import channels
+
+    monkeypatch.setattr(
+        sys, "argv", ["channels.py", str(path), "--json", *args]
+    )
+    channels.main()
+    return json.loads(capsys.readouterr().out)
+
+
+def test_channel_pictures_of_a_z_plane(tmp_path, monkeypatch, capsys):
+    """`--z-slice`: that plane alone, under a name of its own."""
+    from PIL import Image
+
+    (tmp_path / "w").mkdir()
+    _converted(tmp_path / "w")  # the bright square in planes 2 to 5
+    path = _config(tmp_path)
+    mip = _channels_json(monkeypatch, capsys, path)
+    assert mip["n_z"] == 8 and mip["z_slice"] is None
+    assert mip["pictures"][0].endswith("/channel_0.png")
+    assert mip == _channels_json(monkeypatch, capsys, path, "--z-slice", "mip")
+
+    def brightest(z):
+        """The brightest pixel of channel 0 at plane *z*.
+
+        Parameters
+        ----------
+        z : int
+            The plane.
+
+        Returns
+        -------
+        int
+        """
+        info = _channels_json(monkeypatch, capsys, path, "--z-slice", str(z))
+        assert info["z_slice"] == z
+        assert info["pictures"][0].endswith(f"/channel_0_z{z}.png")
+        return Image.open(info["pictures"][0]).getextrema()[1]
+
+    assert [brightest(z) for z in (0, 1, 2, 5, 6, 7)] == [0, 0, 255, 255, 0, 0]
+    zoom = _channels_json(
+        monkeypatch, capsys, path, "--z-slice", "2", "--region", "0,0.5,0,0.5"
+    )
+    assert zoom["pictures"][0].endswith("/channel_0_z2_zoom.png")
+    for bad, said in (("8", "0 to 7"), ("-1", "0 to 7")):
+        with pytest.raises(SystemExit, match=said):
+            _channels_json(monkeypatch, capsys, path, "--z-slice", bad)
+    with pytest.raises(SystemExit):
+        _channels_json(monkeypatch, capsys, path, "--z-slice", "top")
+    assert "neither mip nor a z plane's index" in capsys.readouterr().err
+
+
+def test_a_z_plane_of_a_level_with_fewer_planes(tmp_path, monkeypatch):
+    """The index is of full resolution, whatever level is drawn."""
+    import channels
+    import zarr
+    from PIL import Image
+
+    store = tmp_path / "other.zarr"  # z halved too, as others write
+    root = zarr.open_group(str(store), mode="w")
+    full = np.zeros((1, 8, 64, 64), dtype="uint16")
+    full[0, 6:, 4:20, 4:20] = 1000
+    for name, data in (("0", full), ("1", full[:, ::2, ::2, ::2])):
+        root.create_array(name, data=data)
+    root.attrs["multiscales"] = [
+        {
+            "version": "0.4",
+            "axes": [
+                {"name": "c", "type": "channel"},
+                *({"name": a, "type": "space"} for a in "zyx"),
+            ],
+            "datasets": [
+                {
+                    "path": p,
+                    "coordinateTransformations": [
+                        {"type": "scale", "scale": [1, f, f, f]}
+                    ],
+                }
+                for p, f in (("0", 1), ("1", 2))
+            ],
+        }
+    ]
+    monkeypatch.setattr(channels, "MAX_SIDE", 32)
+    seen = []
+    for z in range(8):
+        info = channels.channel_pictures(str(store), tmp_path / "p", None, z)
+        assert info["level"] == 1 and info["n_z"] == 8
+        seen.append(Image.open(info["pictures"][0]).getextrema()[1] == 255)
+    assert seen == [False] * 6 + [True] * 2
+
+
+def test_channel_pictures_without_z(tmp_path):
+    import channels
+    from patchworks.plugins.ome_zarr import to_ome_zarr
+
+    store = str(tmp_path / "flat.zarr")
+    to_ome_zarr(
+        np.ones((2, 32, 32), "uint16"),
+        store,
+        axes="cyx",
+        n_levels=1,
+        progress=False,
+    )
+    assert channels.channel_pictures(store, tmp_path / "p")["n_z"] == 1
+    info = channels.channel_pictures(store, tmp_path / "p", None, 0)
+    assert len(info["pictures"]) == 2
+    with pytest.raises(ValueError, match="no z plane 1"):
+        channels.channel_pictures(store, tmp_path / "p", None, 1)
