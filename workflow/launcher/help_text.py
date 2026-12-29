@@ -337,4 +337,13 @@ HELP = {
     "when that is too short, one that allows the time is chosen for you."
     "\n\nExample: `1week` for a 3-day run on sciCORE",
     "ctrl_account": "The SLURM account to charge. Blank: your default.",
+    # -- viewer & jobs --------------------------------------------------------
+    "channels_composite": "Blend all loaded channels into a single false-color "
+    "fluorescence composite image on a dark background.",
+    "channels_ruler": "Draw the active segmentation's calibrated diameter "
+    "circle, overlap halo ring, and a µm scale bar on the zoomed composite.",
+    "ctrl_log_sev": "Filter the controller log tail by severity level "
+    "(ALL, INFO, WARN, or ERROR).",
+    "ctrl_log_q": "Filter the controller log tail to lines matching this "
+    "case-insensitive substring.",
 }

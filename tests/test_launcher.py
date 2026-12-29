@@ -3025,3 +3025,410 @@ def test_stop_neuroglancer_kills_process_group_and_clears_state():
     assert closed == ["l"]
     assert cmds == ["kill -- -'123 456'"]
     assert "neuroglancer" not in fake_st.session_state
+
+
+def test_ui_style_css_and_header_invariants():
+    """theme_css preserves stale-opacity rule and avoids .st-key-advanced_."""
+    import ui_style as ui
+
+    css = ui.theme_css()
+    assert "[data-stale='true']" in css
+    assert "prefers-reduced-motion" in css
+    assert ".st-key-advanced_" not in css
+
+    disconnected = ui.brand_header_html(connected=False)
+    assert "Not connected" in disconnected
+    connected = ui.brand_header_html(
+        "user@<host>", "/w/path", connected=True, n_active=2
+    )
+    assert "Connected" in connected
+    assert "2 active" in connected
+    assert "<host>" not in connected
+    assert "&lt;host&gt;" in connected
+
+
+def test_ui_style_capacity_dag_preflight_and_kpis():
+    """Pure HTML/SVG builders handle GPU sorting, escaping, and empty inputs."""
+    import ui_style as ui
+
+    assert ui.cluster_capacity_html(None) == ""
+    assert ui.cluster_capacity_html({"partitions": {}}) == ""
+    cap = ui.cluster_capacity_html(
+        {
+            "partitions": {
+                "cpu": {"cpus": 100, "idle_cpus": 50, "gres": [], "up": True},
+                "a100": {
+                    "cpus": 16,
+                    "idle_cpus": 8,
+                    "gres": ["gpu:a100:2"],
+                    "up": True,
+                },
+            }
+        }
+    )
+    assert cap.index("a100") < cap.index("cpu")
+    assert "8 / 16 idle" in cap
+
+    dag_single = ui.pipeline_dag_svg(
+        {"level": 1},
+        [{"label_name": "cell<1>", "method": "cellpose", "channel": 0}],
+        [],
+        bundle=False,
+    )
+    assert "image.zarr · L1" in dag_single
+    assert "cell&lt;1&gt;" in dag_single
+    assert "cell<1>" not in dag_single
+    assert "labels" in dag_single
+
+    dag_multi = ui.pipeline_dag_svg(
+        {"level": 0},
+        [
+            {"label_name": "nuclei", "method": "cellpose", "channel": 0},
+            {"label_name": "cilia", "method": "dog", "channel": 2},
+        ],
+        [{"a": "cilia", "b": "nuclei"}],
+        bundle=True,
+    )
+    assert "1 rel · zip" in dag_multi
+
+    pf = ui.preflight_checklist_html([(True, "SSH OK"), (False, "No <input>")])
+    assert "pw-chip-ok" in pf and "pw-chip-warn" in pf
+    assert "No &lt;input&gt;" in pf
+
+    assert ui.plan_kpi_strip_html([]) == ""
+    kpi = ui.plan_kpi_strip_html(
+        [
+            {
+                "grid": [1, 4, 4],
+                "tiles": 16,
+                "tiles_with_signal": 14,
+                "gpu_jobs": 4,
+                "gpu_hours": 1.2,
+                "labels_bytes_uncompressed": 2 * 1024**3,
+            },
+            {
+                "grid": [1, 4, 4],
+                "tiles": 16,
+                "tiles_with_signal": 12,
+                "gpu_jobs": 3,
+                "gpu_hours": 0.8,
+                "labels_bytes_uncompressed": 1024**3,
+            },
+        ]
+    )
+    assert "1 × 4 × 4" in kpi
+    assert "26 / 32" in kpi
+    assert "6 empty skipped (19%)" in kpi
+    assert "7 jobs" in kpi
+    assert "~2.0 GPU h est." in kpi
+    assert "3.0 GiB" in kpi
+
+
+def test_ui_style_stepper_seams_and_log_filter():
+    """Stepper states, seam ratio warnings, and log filtering work cleanly."""
+    import ui_style as ui
+
+    conv = ui.pipeline_stepper_html(
+        {"kind": "convert"}, {"converted": True}, []
+    )
+    assert conv.count("n/a") == 5 and "done" in conv
+
+    running = ui.pipeline_stepper_html(
+        {"kind": "multi"},
+        {
+            "converted": True,
+            "segmentations": [
+                {
+                    "label_name": "cells",
+                    "stage": "segment",
+                    "done": 3,
+                    "total": 10,
+                }
+            ],
+            "relations": [{"a": "a", "b": "b", "current": False, "files": []}],
+            "bundle_current": False,
+        },
+        [{"rule": "segment", "state": "running"}],
+    )
+    assert "active" in running and "pending" in running
+
+    failed = ui.pipeline_stepper_html(
+        {"kind": "multi"},
+        {
+            "converted": True,
+            "segmentations": [
+                {"label_name": "cells", "stage": "segment", "failures": [{}]}
+            ],
+        },
+        [{"rule": "segment", "state": "failed"}],
+    )
+    assert "pw-chip-err" in failed and "failed" in failed
+
+    assert ui.seam_quality_html([{"label_name": "a"}]) == ""
+    seams = ui.seam_quality_html(
+        [
+            {
+                "label_name": "nuclei",
+                "objects": 1200,
+                "seams": {
+                    "z": {"seam_rate": 0.031, "interior_rate": 0.029},
+                    "x": {"seam_rate": 0.056, "interior_rate": 0.026},
+                },
+            }
+        ]
+    )
+    assert "1.07× clean" in seams
+    assert "2.15× check" in seams
+    assert "1,200 obj" in seams
+
+    raw_log = (
+        "INFO starting run\n"
+        "WARNING priority wait\n"
+        "ERROR CUDA out of memory\n"
+        "INFO continuing"
+    )
+    all_out, counts = ui.filter_log_lines(raw_log)
+    assert counts == {"ALL": 4, "INFO": 2, "WARN": 1, "ERROR": 1}
+    assert all_out == raw_log
+    err_out, _ = ui.filter_log_lines(raw_log, severity="ERROR", query="cuda")
+    assert err_out == "ERROR CUDA out of memory"
+    none_out, _ = ui.filter_log_lines(raw_log, severity="WARN", query="cuda")
+    assert none_out == ""
+
+
+def test_app_renders_workbench_dag_and_preflight():
+    """Redesigned Configure workbench renders SVG DAG and preflight cleanly."""
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/scan.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    html_blob = "\n".join(h.proto.body for h in at.get("html"))
+    assert "pw-header" in html_blob
+    assert "pw-dag-wrap" in html_blob
+    assert "pw-preflight" in html_blob
+    assert "SSH connection active" in html_blob
+
+
+def test_core_recipes_qos_fixes_and_gpu_summary():
+    """Pure v3 helpers handle GPU summary, QOS autofix, and built-in recipes."""
+    assert core.cluster_gpu_summary(None) == ""
+    assert core.cluster_gpu_summary({"partitions": {}}) == ""
+    summary = core.cluster_gpu_summary(
+        {
+            "partitions": {
+                "a100": {
+                    "cpus": 64,
+                    "idle_cpus": 32,
+                    "gres": ["gpu:a100:4"],
+                    "up": True,
+                },
+                "cpu": {"cpus": 100, "idle_cpus": 80, "gres": [], "up": True},
+            }
+        }
+    )
+    assert summary == "1 GPU part · 32/64 idle CPU"
+    cpu_only = core.cluster_gpu_summary(
+        {
+            "partitions": {
+                "cpu": {"cpus": 100, "idle_cpus": 50, "gres": [], "up": True}
+            }
+        }
+    )
+    assert cpu_only == "1 part · 50/100 idle CPU"
+
+    info = core.parse_cluster_info(
+        "#partitions\n"
+        "a100|up|7-00:00:00|gpu:a100:4|0/32/0/64\n"
+        "scicore|up|7-00:00:00||0/50/0/100\n"
+        "#assoc\n"
+        "lab||a100-6hours,a100-1day,rtx4090-1day,6hours,1day|6hours\n"
+        "#qos\n"
+        "a100-6hours|06:00:00\n"
+        "a100-1day|1-00:00:00\n"
+        "rtx4090-1day|1-00:00:00\n"
+        "6hours|06:00:00\n"
+        "1day|1-00:00:00\n"
+        "#partqos\n"
+        "PartitionName=a100 AllowQos=a100-6hours,a100-1day Default=NO\n"
+        "PartitionName=scicore AllowQos=ALL Default=YES\n"
+    )
+    assert core.suggested_qos_fixes({}, None) == {}
+    fixes = core.suggested_qos_fixes(
+        {
+            "segment": {
+                "slurm_partition": "a100",
+                "qos": "rtx4090-1day",
+                "runtime": 600,
+            },
+            "merge": {
+                "slurm_partition": "scicore",
+                "qos": "6hours",
+                "runtime": 1000,
+            },
+            "default": {"qos": "bad"},
+        },
+        info,
+    )
+    assert fixes == {"segment": "a100-1day", "merge": "1day"}
+
+    assert set(core.BUILTIN_RECIPES) == {
+        "organoid",
+        "plantseg",
+        "fast2d",
+        "puncta",
+    }
+    for rid, recipe in core.BUILTIN_RECIPES.items():
+        state = core.recipe_form_state(rid)
+        assert not (set(state) & set(core.IMAGE_KEYS))
+        for seg in recipe["segs"]:
+            cfg = {**seg, "input": "/data/scan.czi", "work_dir": "/scratch/r"}
+            assert not core.config_problems(cfg), f"{rid}: {cfg}"
+    org_state = core.recipe_form_state("organoid")
+    assert org_state["run_kind"] == core.RUN_KINDS[1]
+    assert org_state["n_segs"] == 3
+    assert len(org_state["loaded_relations"]) == 2
+
+
+def test_ui_style_v3_components_and_composite():
+    """New pure v3 HTML builders and PIL fluorescence composite work cleanly."""
+    import io
+
+    from PIL import Image
+
+    import ui_style as ui
+
+    hdr = ui.brand_header_html(
+        "u@host",
+        "/wf",
+        connected=True,
+        dataset="/data/sub/organoid_04.czi",
+        gpu_summary="2 GPU part · 16/64 idle CPU",
+    )
+    assert "organoid_04.czi" in hdr
+    assert "2 GPU part · 16/64 idle CPU" in hdr
+
+    assert ui.layer_stack_html([]) == ""
+    stack = ui.layer_stack_html(
+        [
+            {
+                "label_name": "nuclei<0>",
+                "channel": 0,
+                "method": "cellpose",
+                "cp_diameter": 30.0,
+                "cp_do_3d": True,
+            },
+            {
+                "label_name": "cilia",
+                "channel": 2,
+                "method": "dog",
+                "dog_low_sigma": 1.0,
+                "dog_high_sigma": 2.5,
+            },
+            {
+                "label_name": "cells",
+                "channel": 1,
+                "method": "plantseg",
+                "stitch": "iou",
+            },
+        ]
+    )
+    assert "nuclei&lt;0&gt;" in stack
+    assert "diam 30 px · 3D" in stack
+    assert "σ 1→2.5" in stack
+    assert "stitch iou" in stack
+
+    assert ui.tile_occupancy_grid_html([]) == ""
+    occ = ui.tile_occupancy_grid_html(
+        [{"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 14}],
+        empty_threshold=180.0,
+        skip_empty=True,
+    )
+    assert "thr 180" in occ
+    assert "14 / 16 signal tiles" in occ
+    assert "2 skipped (12% GPU saved)" in occ
+    occ_auto = ui.tile_occupancy_grid_html(
+        [{"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 16}],
+        empty_threshold=None,
+        skip_empty=False,
+    )
+    assert "skip_empty off" in occ_auto
+
+    assert ui.slurm_guardrail_html([], None) == ""
+    assert "pw-chip-ok" in ui.slurm_guardrail_html([], {"partitions": {}})
+    bad_guard = ui.slurm_guardrail_html(
+        ["segment: bad qos"], {"partitions": {}}, {"segment": "a100-1day"}
+    )
+    assert "pw-chip-err" in bad_guard
+    assert "segment → a100-1day" in bad_guard
+
+    assert ui.job_cards_html([]) == ""
+    cards = ui.job_cards_html(
+        [
+            {"name": f"run_{i}", "kind": "multi", "started": f"t{i}"}
+            for i in range(5)
+        ],
+        selected_idx=4,
+    )
+    assert "pw-job-card-active" in cards
+    assert "run_4" in cards
+
+    assert ui.failure_diagnostic_html([], []) == ""
+    oom_diag = ui.failure_diagnostic_html(
+        [{"step": "segment", "error": "CUDA out of memory"}], []
+    )
+    assert "OOM / Memory Limit" in oom_diag
+    lock_diag = ui.failure_diagnostic_html(
+        [{"step": "controller", "error": "LockException: locked"}], []
+    )
+    assert "Snakemake Lock" in lock_diag
+
+    def _png(val: int) -> bytes:
+        buf = io.BytesIO()
+        Image.new("L", (160, 120), color=val).save(buf, format="PNG")
+        return buf.getvalue()
+
+    out = ui.composite_channel_image(
+        [_png(120), _png(80), _png(200)],
+        diameter_px=30.0,
+        overlap_px=15.0,
+        voxel_xy_um=0.5,
+    )
+    img = Image.open(io.BytesIO(out))
+    assert img.mode == "RGB"
+    assert img.size == (160, 120)
+
+
+def test_app_v3_recipes_and_autofix_qos():
+    """Recipe button preserves paths and Auto-fix QOS clears invalid QOS error."""
+    pytest.importorskip("paramiko")
+    profile = (ROOT / "workflow/profile/slurm/config.yaml").read_bytes()
+    cluster = (
+        CLUSTER.replace("rtx4090-1day,", "rtx4090-1week,")
+        + "rtx4090-1week|7-00:00:00\n"
+    )
+    ssh = _FakeSSH(
+        {"#partitions": cluster},
+        files={f"{WF}/profile/slurm/config.yaml": profile},
+    )
+    at = _app(ssh, input="/data/organoid.czi", work_dir="/scratch/org")
+    at.run()
+    assert not at.exception
+    assert any("'rtx4090-1day' is not one" in e.value for e in at.error)
+
+    at.button(key="recipe_organoid").click().run()
+    assert not at.exception
+    assert at.text_input(key="input").value == "/data/organoid.czi"
+    assert at.text_input(key="work_dir").value == "/scratch/org"
+    assert at.button_group[0].value == core.RUN_KINDS[1]
+    assert at.session_state["n_segs"] == 3
+    html_blob = "\n".join(h.proto.body for h in at.get("html"))
+    assert "pw-layer-stack" in html_blob
+    assert "nuclei_labels" in html_blob
+    assert "cilia_labels" in html_blob
+
+    at.button(key="autofix_qos").click().run()
+    assert not at.exception
+    assert at.session_state["auto_qos_overrides"]["fixes"] == {
+        "segment": "rtx4090-1week"
+    }
+    assert not any("'rtx4090-1day' is not one" in e.value for e in at.error)

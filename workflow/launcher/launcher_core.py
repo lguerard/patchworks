@@ -4149,3 +4149,230 @@ def neuroglancer_link(
         return local(viewer)
     text = local(json.dumps(state, separators=(",", ":")))
     return NEUROGLANCER + "#!" + urllib.parse.quote(text)
+
+
+def cluster_gpu_summary(info: dict[str, Any] | None) -> str:
+    """Summarize cluster GPU partition availability for the compact header.
+
+    Parameters
+    ----------
+    info : dict or None
+        Parsed output from :func:`parse_cluster_info`.
+
+    Returns
+    -------
+    str
+        Compact summary string, or `""` when *info* has no partitions.
+    """
+    partitions = (info or {}).get("partitions") or {}
+    if not partitions:
+        return ""
+    gpu_parts = [m for m in partitions.values() if m.get("gres")]
+    target = gpu_parts or list(partitions.values())
+    idle = sum(int(m.get("idle_cpus") or 0) for m in target)
+    cpus = sum(int(m.get("cpus") or 0) for m in target)
+    kind = "GPU part" if gpu_parts else "part"
+    return f"{len(target)} {kind} · {idle}/{cpus} idle CPU"
+
+
+def suggested_qos_fixes(
+    resources: dict[str, dict[str, Any]], info: dict[str, Any] | None
+) -> dict[str, str]:
+    """Suggest QOS replacements for rules that SLURM would refuse.
+
+    Parameters
+    ----------
+    resources : dict
+        Each rule's resources, from :func:`profile_resources`.
+    info : dict or None
+        Parsed output from :func:`parse_cluster_info`.
+
+    Returns
+    -------
+    dict of str to str
+        `{rule: new_qos}` for each fixable rule.
+    """
+    if not info:
+        return {}
+    assoc = info.get("assoc") or {}
+    partitions = info.get("partitions") or {}
+    allowed = set().union(*assoc.values()) if assoc else set()
+    fixes: dict[str, str] = {}
+    for rule, res in resources.items():
+        if rule == "default":
+            continue
+        qos = res.get("qos") or ""
+        runtime = first_attempt(res.get("runtime"))
+        part = res.get("slurm_partition") or info.get("default_partition")
+        if part and partitions:
+            if part not in partitions or not partitions[part].get("up", True):
+                continue
+        usable = assoc.get(part) or assoc.get("") or allowed
+        invalid_qos = bool(qos and assoc and qos not in usable) or bool(
+            part and qos_refused(info, part, qos)
+        )
+        if invalid_qos:
+            cand = fitting_qos(info, part, runtime)
+            if cand and cand != qos:
+                fixes[rule] = cand
+            continue
+        cand = better_qos(info, part, qos, runtime)
+        if cand and cand != qos:
+            fixes[rule] = cand
+    return fixes
+
+
+BUILTIN_RECIPES: dict[str, dict[str, Any]] = {
+    "organoid": {
+        "title": "Organoid Cilia + Cells",
+        "description": (
+            "3-layer multi-segmentation (nuclei + cyto Cellpose, cilia DoG) "
+            "with spatial relations."
+        ),
+        "segs": [
+            {
+                "label_name": "nuclei_labels",
+                "channel": 0,
+                "overlap": "auto",
+                "method": "cellpose",
+                "cellpose": {
+                    "model": "cyto3",
+                    "diameter": 30.0,
+                    "do_3D": True,
+                    "gpu": True,
+                },
+            },
+            {
+                "label_name": "cyto_labels",
+                "channel": 1,
+                "nuclei_channel": 0,
+                "overlap": "auto",
+                "method": "cellpose",
+                "cellpose": {
+                    "model": "cyto3",
+                    "diameter": 60.0,
+                    "do_3D": True,
+                    "gpu": True,
+                },
+            },
+            {
+                "label_name": "cilia_labels",
+                "channel": 2,
+                "overlap": "auto",
+                "method": "custom",
+                "custom": {
+                    "module": DOG_MODULE,
+                    "kwargs": {
+                        "low_sigma": 1.0,
+                        "high_sigma": 2.5,
+                        "threshold": 0.05,
+                        "sigma_units": "px",
+                    },
+                },
+            },
+        ],
+        "multi": {
+            "bundle": {"format": "zip"},
+            "relations": [
+                {
+                    "a": "nuclei_labels",
+                    "b": "cyto_labels",
+                    "output": "nuclei_in_cells.xlsx",
+                },
+                {
+                    "a": "cilia_labels",
+                    "b": "cyto_labels",
+                    "output": "cilia_in_cells.xlsx",
+                },
+            ],
+        },
+    },
+    "plantseg": {
+        "title": "PlantSeg Membranes",
+        "description": (
+            "3-D membrane segmentation with PlantSeg and IoU stitching."
+        ),
+        "segs": [
+            {
+                "label_name": "cells_labels",
+                "channel": 0,
+                "overlap": "auto",
+                "method": "custom",
+                "custom": {
+                    "module": SEEDED["plantseg"],
+                    "kwargs": {
+                        "model": PLANTSEG_MODELS[0],
+                        "segmentation": "gasp",
+                        "beta": 0.6,
+                        "post_minsize": 100,
+                    },
+                },
+                "stitch": "iou",
+                "iou_threshold": 0.3,
+            }
+        ],
+        "multi": None,
+    },
+    "fast2d": {
+        "title": "Fast 2D Nuclei",
+        "description": "Single-channel 2-D Cellpose nuclei segmentation.",
+        "segs": [
+            {
+                "label_name": "nuclei_labels",
+                "channel": 0,
+                "overlap": "auto",
+                "method": "cellpose",
+                "cellpose": {
+                    "model": "cyto3",
+                    "diameter": 25.0,
+                    "do_3D": False,
+                    "gpu": True,
+                },
+            }
+        ],
+        "multi": None,
+    },
+    "puncta": {
+        "title": "DoG Puncta",
+        "description": "Difference-of-Gaussians spot/puncta detection.",
+        "segs": [
+            {
+                "label_name": "puncta_labels",
+                "channel": 0,
+                "overlap": "auto",
+                "method": "custom",
+                "custom": {
+                    "module": DOG_MODULE,
+                    "kwargs": {
+                        "low_sigma": 1.0,
+                        "high_sigma": 3.0,
+                        "threshold": 0.05,
+                        "sigma_units": "px",
+                    },
+                },
+            }
+        ],
+        "multi": None,
+    },
+}
+
+
+def recipe_form_state(recipe_id: str) -> dict[str, Any]:
+    """Return form session state for a built-in recipe, keeping image paths.
+
+    Parameters
+    ----------
+    recipe_id : str
+        Key in :data:`BUILTIN_RECIPES`.
+
+    Returns
+    -------
+    dict
+        Widget state ready for `st.session_state.update(...)`, with
+        :data:`IMAGE_KEYS` removed so existing dataset paths stay intact.
+    """
+    recipe = BUILTIN_RECIPES[recipe_id]
+    state, _ = form_state(recipe["segs"], recipe.get("multi"))
+    for key in IMAGE_KEYS:
+        state.pop(key, None)
+    return state
