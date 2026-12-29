@@ -3535,6 +3535,267 @@ def test_active_jobs_and_the_queue():
     assert core.active_jobs([], state) == 0
 
 
+CHANNELS_INFO = {
+    "store": "/scratch/run/image.zarr",
+    "axes": "czyx",
+    "shape": [2, 40, 2048, 2048],
+    "channels": 2,
+    "n_z": 40,
+    "z_slice": None,
+    "voxel_um": {"z": 0.5, "y": 0.1, "x": 0.1},
+    "level": 1,
+    "region": None,
+    "pictures": ["/p/channel_0.png", "/p/channel_1.png"],
+}
+
+
+def _channels_app(info=CHANNELS_INFO, answers=None, **state):
+    """The app with the channels of a converted image shown.
+
+    Parameters
+    ----------
+    info : dict
+        The report of the whole image.
+    answers : dict, optional
+        More answers, by command, tried first.
+    **state
+        Session state.
+
+    Returns
+    -------
+    tuple
+        The fake cluster, and the app.
+    """
+    pytest.importorskip("paramiko")
+    import io
+
+    from PIL import Image
+
+    def png(value):
+        """A plain 256 x 256 picture.
+
+        Parameters
+        ----------
+        value : int
+            Its gray level.
+
+        Returns
+        -------
+        bytes
+        """
+        buffer = io.BytesIO()
+        Image.new("L", (256, 256), value).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    zoomed = {
+        **info,
+        "level": 0,
+        "region": [0.4375, 0.5625, 0.4375, 0.5625],
+        "pictures": ["/p/channel_0_zoom.png", "/p/channel_1_zoom.png"],
+    }
+    plane = {
+        **info,
+        "z_slice": 7,
+        "pictures": ["/p/channel_0_z7.png", "/p/channel_1_z7.png"],
+    }
+    ssh = _FakeSSH(
+        {
+            **(answers or {}),
+            "--region": json.dumps(zoomed),
+            "--z-slice": json.dumps(plane),
+            "scripts/channels.py": json.dumps(info),
+        },
+        files={
+            p: png(10 * i)
+            for i, p in enumerate(
+                info["pictures"] + zoomed["pictures"] + plane["pictures"], 1
+            )
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run", **state)
+    at.run()
+    at.button(key="show_channels").click().run()
+    assert not at.exception
+    return ssh, at
+
+
+def _captions(at) -> list[str]:
+    """The pictures' captions.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+
+    Returns
+    -------
+    list of str
+    """
+    return [
+        i.caption
+        for e in at.main
+        if type(e).__name__ == "Image"
+        for i in e.proto.imgs
+    ]
+
+
+def test_channels_at_one_z_plane():
+    ssh, at = _channels_app()
+    asked = [c for c in ssh.commands if "channels.py" in c]
+    # An older workflow knows no --z-slice: never sent for the maximum.
+    assert len(asked) == 1 and "--z-slice" not in asked[0]
+    mode = next(s for s in at.selectbox if s.label == "z shown")
+    assert mode.value == "MIP (max over z)" and mode.proto.help
+    mode.set_value("One z plane").run()
+    next(s for s in at.slider if s.label == "z plane").set_value(7).run()
+    # Not read yet: the pictures are said to be what they are.
+    assert _captions(at) == ["channel 0", "channel 1"]
+    assert any("show the max over z" in c.value for c in at.caption)
+    at.button(key="show_plane").click().run()
+    assert not at.exception
+    assert any("--z-slice 7" in c for c in ssh.commands)
+    assert _captions(at) == ["channel 0, z plane 7", "channel 1, z plane 7"]
+    at.button(key="zoom_channels").click().run()
+    (zoom,) = [c for c in ssh.commands if "--region" in c]
+    assert "--z-slice 7" in zoom
+    # Back to the maximum: its pictures, not the plane's.
+    next(s for s in at.selectbox if s.label == "z shown").set_value(
+        "MIP (max over z)"
+    ).run()
+    assert _captions(at)[:2] == ["channel 0", "channel 1"]
+
+
+@pytest.mark.parametrize("change", ["old", "flat"])
+def test_channels_without_a_choice_of_z(change):
+    """An older workflow (no `n_z`), and a 2-D image: the maximum only."""
+    info = {k: v for k, v in CHANNELS_INFO.items() if k != "n_z"}
+    if change == "flat":
+        info |= {"n_z": 1, "axes": "cyx", "shape": [2, 2048, 2048]}
+    _, at = _channels_app(info)
+    assert not [s for s in at.selectbox if s.label == "z shown"]
+    said = any("needs a newer workflow" in c.value for c in at.caption)
+    assert said == (change == "old")
+
+
+def test_an_older_channels_script_refuses_the_plane():
+    refused = (
+        "usage: channels.py [-h] [--json] config\n"
+        "channels.py: error: unrecognized arguments: --z-slice 20\n"
+    )
+    assert "does not know --z-slice" in core.explain_remote_error(refused)
+    _, at = _channels_app(answers={"--z-slice": ""})
+    # An empty answer, as the refusal's stdout is: said, the maximum stays.
+    ssh = at.session_state["ssh_client"]
+    ssh.answers["--z-slice"] = refused
+    next(s for s in at.selectbox if s.label == "z shown").set_value(
+        "One z plane"
+    ).run()
+    at.button(key="show_plane").click().run()
+    assert not at.exception
+    assert any("does not know --z-slice" in w.value for w in at.warning)
+    assert _captions(at) == ["channel 0", "channel 1"]
+
+
+def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
+    """Its diameter and overlap, at the picture's scale; and the choice
+    survives its segmentation being removed."""
+    import ui_style as ui
+
+    drawn = []
+    real = ui.composite_channel_image
+
+    def spy(pictures, **kwargs):
+        """Keep what the ruler is given.
+
+        Parameters
+        ----------
+        pictures : list of bytes
+            The channels.
+        **kwargs
+            The ruler's sizes.
+
+        Returns
+        -------
+        bytes
+        """
+        drawn.append(kwargs)
+        return real(pictures, **kwargs)
+
+    monkeypatch.setattr(ui, "composite_channel_image", spy)
+    _, at = _channels_app(
+        run_kind=core.RUN_KINDS[1], n_segs=3, s0_cpd=30.0, s2_cpd=80.0
+    )
+    at.text_input(key="s2_ov").set_value("12").run()
+    ruler = next(s for s in at.selectbox if s.label == "ruler for")
+    assert ruler.disabled and ruler.proto.help  # no composite yet
+    assert ruler.options == [
+        "1 · nuclei_labels",
+        "2 · cyto_labels",
+        "3 · cilia_labels",
+    ]
+    next(
+        c for c in at.checkbox if c.label == "Composite fluorescence view"
+    ).check().run()
+    at.button(key="zoom_channels").click().run()
+    assert drawn[-1]["diameter_px"] == 30.0 and drawn[-1]["overlap_px"] is None
+    next(s for s in at.selectbox if s.label == "ruler for").set_value(2).run()
+    assert not at.exception
+    assert drawn[-1]["diameter_px"] == 80.0 and drawn[-1]["overlap_px"] == 12
+    assert drawn[-1]["scale"] == 1.0
+    at.number_input(key="n_segs").set_value(2).run()
+    assert not at.exception
+    assert next(s for s in at.selectbox if s.label == "ruler for").value == 0
+    assert drawn[-1]["diameter_px"] == 30.0
+    # One segmentation: nothing to pick.
+    at.button_group[0].set_value(core.RUN_KINDS[0]).run()
+    assert not at.exception
+    assert not [s for s in at.selectbox if s.label == "ruler for"]
+
+
+def test_the_ruler_is_drawn_at_the_pictures_scale():
+    """A circle of the diameter in image pixels, whatever level is read."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    import ui_style as ui
+
+    region = (0.25, 0.75, 0.25, 0.75)
+    assert core.picture_scale([2, 40, 2048, 2048], region, 1024) == 1.0
+    assert core.picture_scale([2, 40, 2048, 2048], region, 256) == 0.25
+
+    def width(diameter, scale):
+        """How wide the circle is drawn.
+
+        Parameters
+        ----------
+        diameter, scale : float
+            As :func:`ui_style.composite_channel_image` takes them.
+
+        Returns
+        -------
+        int
+        """
+        buffer = io.BytesIO()
+        Image.new("L", (400, 400)).save(buffer, format="PNG")
+        drawn = np.asarray(
+            Image.open(
+                io.BytesIO(
+                    ui.composite_channel_image(
+                        [buffer.getvalue()], diameter_px=diameter, scale=scale
+                    )
+                )
+            )
+        )
+        columns = np.flatnonzero((drawn[..., 2] > 100).any(axis=0))
+        return int(columns[-1] - columns[0]) + 1
+
+    assert abs(width(60, 1.0) - 60) <= 2
+    assert abs(width(240, 0.25) - 60) <= 2
+    assert abs(width(300, 1.0) - 300) <= 2  # large: not drawn smaller
+
+
 def test_the_theme_defines_the_colors_it_uses():
     """Streamlit defines none on its page: borders and marks were lost."""
     import ui_style as ui

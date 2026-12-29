@@ -1508,7 +1508,9 @@ def fetch_command(config: str) -> str:
     )
 
 
-def channels_command(config: str, region=None) -> str:
+def channels_command(
+    config: str, region=None, z_slice: int | None = None
+) -> str:
     """`scripts/channels.py`: a picture per channel of the converted image.
 
     Parameters
@@ -1517,6 +1519,10 @@ def channels_command(config: str, region=None) -> str:
         The config on the cluster.
     region : tuple of float, optional
         `(y0, y1, x0, x1)` (fractions): that region only.
+    z_slice : int, optional
+        That z plane alone (full-resolution index). None (default) is the
+        maximum over z, asked for by leaving `--z-slice` out: an older
+        workflow on the cluster does not know the option.
 
     Returns
     -------
@@ -1525,6 +1531,8 @@ def channels_command(config: str, region=None) -> str:
     args = ["python", "scripts/channels.py", config, "--json"]
     if region is not None:
         args += ["--region", ",".join(f"{f:.4f}" for f in region)]
+    if z_slice is not None:
+        args += ["--z-slice", str(int(z_slice))]
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -1562,6 +1570,31 @@ def zoom_region(zoom: int, x_pct: float, y_pct: float) -> tuple:
 
     (y0, y1), (x0, x1) = span(y_pct), span(x_pct)
     return (y0, y1, x0, x1)
+
+
+def picture_scale(shape: list[int], region, width: int) -> float:
+    """Picture pixels per full-resolution image pixel of a zoomed region.
+
+    A region is drawn from the pyramid level that fits it, so one picture
+    pixel may be several of the image's: sizes in image pixels are drawn
+    at this scale.
+
+    Parameters
+    ----------
+    shape : list of int
+        The full-resolution image's shape, x last.
+    region : tuple of float
+        `(y0, y1, x0, x1)`, in fractions.
+    width : int
+        The picture's width, in pixels.
+
+    Returns
+    -------
+    float
+        1.0 when the region is drawn at full resolution.
+    """
+    across = (region[3] - region[2]) * int(shape[-1])
+    return width / across if across > 0 else 1.0
 
 
 # The pretrained models the cluster's Cellpose accepts (v3: cyto3, nuclei
@@ -3989,8 +4022,8 @@ def update_command(workflow_dir: str) -> str:
 def explain_remote_error(text: str) -> str:
     """The line worth showing of a failed remote command.
 
-    For a script the cluster's workflow does not have yet, what to do
-    about it.
+    For a script the cluster's workflow does not have yet, or an option it
+    does not know, what to do about it.
 
     Parameters
     ----------
@@ -4011,6 +4044,13 @@ def explain_remote_error(text: str) -> str:
             f"the workflow on the cluster has no {missing.group(2)}: it is "
             "older than this launcher. Update it: `git pull` in the clone "
             "on the cluster, or *Update it* in the sidebar."
+        )
+    unknown = re.search(r"unrecognized arguments: (--[\w-]+)", text or "")
+    if unknown:
+        return (
+            f"the workflow on the cluster does not know {unknown.group(1)}: "
+            "it is older than this launcher. Update it: `git pull` in the "
+            "clone on the cluster, or *Update it* in the sidebar."
         )
     return last_error_line(text)
 

@@ -1575,12 +1575,34 @@ def failure_diagnostic_html(
     )
 
 
+def picture_width(picture: bytes) -> int:
+    """A picture's width.
+
+    Parameters
+    ----------
+    picture : bytes
+        A PNG.
+
+    Returns
+    -------
+    int
+        In pixels.
+    """
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(picture)) as image:
+        return image.width
+
+
 def composite_channel_image(
     pictures: list[bytes],
     *,
     diameter_px: float | None = None,
     overlap_px: float | None = None,
     voxel_xy_um: float | None = None,
+    scale: float = 1.0,
 ) -> bytes:
     """Blend grayscale channel PNGs into a fluorescence composite PNG.
 
@@ -1594,6 +1616,10 @@ def composite_channel_image(
         Calibrated tile overlap halo width to draw around the diameter circle.
     voxel_xy_um : float or None, optional
         Lateral pixel size in µm for drawing a bottom-left scale bar.
+    scale : float, optional
+        Picture pixels per image pixel (default 1.0): the diameter, the
+        overlap and the voxel size are the image's, and a picture drawn
+        from a coarser pyramid level has fewer pixels.
 
     Returns
     -------
@@ -1642,13 +1668,14 @@ def composite_channel_image(
     draw = ImageDraw.Draw(img)
 
     if (diameter_px and diameter_px > 0) or (overlap_px and overlap_px > 0):
-        diam = float(diameter_px or 0.0)
-        ov = float(overlap_px or 0.0)
-        max_r = max(8.0, min(w, h) * 0.18)
-        d_r = min(diam / 2.0, max_r) if diam > 0 else 0.0
-        o_r = min(d_r + ov, max_r * 1.45) if ov > 0 else 0.0
-        cx = int(max(o_r, d_r, 12) + 12)
-        cy = int(max(o_r, d_r, 12) + 12)
+        d_r = float(diameter_px or 0.0) * scale / 2.0
+        ov = float(overlap_px or 0.0) * scale
+        o_r = d_r + ov if ov > 0 else 0.0
+        # In the corner, or centred once it would not fit there: always at
+        # its true size, cut by the picture's edge if it must be.
+        margin = max(o_r, d_r, 12) + 12
+        cx = int(margin if 2 * margin <= w else w / 2)
+        cy = int(margin if 2 * margin <= h else h / 2)
         if o_r > 0:
             draw.ellipse(
                 [cx - o_r, cy - o_r, cx + o_r, cy + o_r],
@@ -1664,13 +1691,14 @@ def composite_channel_image(
 
     if voxel_xy_um and voxel_xy_um > 0:
         target_um = None
-        for cand in (10, 25, 50, 100, 250):
-            px = cand / voxel_xy_um
+        um_per_px = voxel_xy_um / scale
+        for cand in (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000):
+            px = cand / um_per_px
             if w * 0.08 <= px <= w * 0.30:
                 target_um = cand
                 break
         if target_um is not None:
-            bar_px = max(16, int(round(target_um / voxel_xy_um)))
+            bar_px = max(1, int(round(target_um / um_per_px)))
             x0, y0 = 14, h - 18
             draw.rectangle([x0, y0, x0 + bar_px, y0 + 3], fill=(248, 250, 252))
             draw.text(

@@ -1156,7 +1156,9 @@ def image_form() -> dict:
     return v
 
 
-def _channel_pictures(work_dir: str, region=None) -> dict:
+def _channel_pictures(
+    work_dir: str, region=None, z_slice: int | None = None
+) -> dict:
     """Run scripts/channels.py on the cluster, as JSON.
 
     Parameters
@@ -1165,6 +1167,8 @@ def _channel_pictures(work_dir: str, region=None) -> dict:
         The run's work_dir (its `image.zarr`).
     region : tuple of float, optional
         `(y0, y1, x0, x1)` fractions; None for the whole image.
+    z_slice : int, optional
+        One z plane; None for the maximum over z.
 
     Returns
     -------
@@ -1181,7 +1185,9 @@ def _channel_pictures(work_dir: str, region=None) -> dict:
     rc, out, err = run(
         get_client(),
         core.inner_command(
-            wf_dir, setup_cmd, core.channels_command(probe, region=region)
+            wf_dir,
+            setup_cmd,
+            core.channels_command(probe, region=region, z_slice=z_slice),
         ),
         timeout=600,
     )
@@ -1242,6 +1248,125 @@ def _outlined(picture: bytes, region) -> bytes:
     return buffer.getvalue()
 
 
+# What the channel pictures show: `scripts/channels.py`'s two views of z.
+Z_MODES = ("MIP (max over z)", "One z plane")
+
+
+def _shown_z(info: dict) -> str:
+    """What a channel report's pictures show of z, for their captions.
+
+    Parameters
+    ----------
+    info : dict
+        `scripts/channels.py`'s report.
+
+    Returns
+    -------
+    str
+    """
+    z = info.get("z_slice")
+    return "max over z" if z is None else f"z plane {z}"
+
+
+def _z_choice(key: str, info: dict) -> int | None:
+    """The z plane to show the channels at, picked from the image's.
+
+    Parameters
+    ----------
+    key : str
+        Prefixes the widgets' keys.
+    info : dict
+        `scripts/channels.py`'s report of the whole image.
+
+    Returns
+    -------
+    int or None
+        None for the maximum over z: chosen, or the only view there is (a
+        2-D image, or a workflow on the cluster without `--z-slice`).
+    """
+    n_z = info.get("n_z")
+    if n_z is None and "z" in info["axes"]:
+        st.caption(
+            ":material/info: One z plane at a time needs a newer workflow on "
+            "the cluster: update it from the sidebar."
+        )
+    if not n_z or n_z < 2:
+        return None
+    c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+    mode = c1.selectbox(
+        "z shown",
+        Z_MODES,
+        key=f"{key}_zmode",
+        help=HELP["channels_z_mode"],
+    )
+    plane = c2.slider(
+        "z plane",
+        0,
+        n_z - 1,
+        n_z // 2,
+        # Its own key per depth: a value kept from a deeper image is refused.
+        key=f"{key}_z{n_z}",
+        disabled=mode == Z_MODES[0],
+        help=HELP["channels_z_plane"],
+    )
+    return None if mode == Z_MODES[0] else int(plane)
+
+
+def _overlay_prefix(key: str, disabled: bool) -> str:
+    """The key prefix of the segmentation whose sizes the ruler draws.
+
+    Parameters
+    ----------
+    key : str
+        Prefixes the widget's key.
+    disabled : bool
+        No ruler is drawn: the choice is shown, not used.
+
+    Returns
+    -------
+    str
+        `""` for the one segmentation of a single run, else `s0_`...
+    """
+    if (
+        st.session_state.get("run_kind", core.RUN_KINDS[0]) or core.RUN_KINDS[0]
+    ) == core.RUN_KINDS[0]:
+        return ""
+    # The form below draws this field: its value here is the current one, but
+    # for its first run, when it still is at its default.
+    n = int(st.session_state.get("n_segs", 2))
+    if n < 2:
+        return "s0_"
+    widget = f"{key}_overlay"
+    if st.session_state.get(widget, 0) not in range(n):
+        st.session_state.pop(widget)  # that segmentation was removed
+
+    def name(i: int) -> str:
+        """Segmentation *i*, named as its tab is.
+
+        Parameters
+        ----------
+        i : int
+            Its index.
+
+        Returns
+        -------
+        str
+        """
+        return (
+            f"{i + 1} · {st.session_state.get(f's{i}_lbl', default_label(i))}"
+        )
+
+    picked = st.selectbox(
+        "ruler for",
+        range(n),
+        format_func=name,
+        key=widget,
+        disabled=disabled,
+        help=HELP["channels_overlay"],
+    )
+    return f"s{picked}_"
+
+
 def channels_view(work_dir: str) -> None:
     """Each channel of the converted image, to pick the channels by; and a
     zoom into any region, with the detail of the finer levels.
@@ -1252,14 +1377,17 @@ def channels_view(work_dir: str) -> None:
         The run's work_dir.
     """
     with st.expander("See the channels", icon=":material/palette:"):
-        key = f"channels_{work_dir}"
+        # The cluster too: another one may have the same path.
+        key = f"channels_{st.session_state.get('ssh_target', '')}_{work_dir}"
         st.caption(
-            "Each channel's maximum over z, once the image is converted "
-            "(Plan & launch → Convert only); and its voxel size."
+            "Each channel, once the image is converted (Plan & launch → "
+            "Convert only): its maximum over z, or one z plane; and the "
+            "voxel size."
         )
         if st.button("Show", icon=":material/visibility:", key="show_channels"):
             st.session_state[key] = _channel_pictures(work_dir)
             st.session_state.pop(f"{key}_zoom", None)
+            st.session_state.pop(f"{key}_plane", None)
         info = st.session_state.get(key)
         if not info:
             return
@@ -1273,6 +1401,29 @@ def channels_view(work_dir: str) -> None:
             f"{info['axes']} {' × '.join(map(str, info['shape']))}"
             + (f" · voxel {voxel}" if voxel else " · voxel size unknown")
         )
+        z_slice = _z_choice(key, info)
+        shown = info
+        if z_slice is not None:
+            if st.button(
+                "Show this plane",
+                icon=":material/layers:",
+                key="show_plane",
+                help="reads that plane alone, for the whole image",
+            ):
+                with st.spinner("reading the plane…"):
+                    st.session_state[f"{key}_plane"] = _channel_pictures(
+                        work_dir, z_slice=z_slice
+                    )
+            plane = st.session_state.get(f"{key}_plane")
+            if plane and "error" in plane:
+                st.warning(plane["error"], icon=":material/layers_clear:")
+            elif plane:
+                shown = plane
+            if shown.get("z_slice") != z_slice:
+                st.caption(
+                    f"The pictures below show the {_shown_z(shown)}: press "
+                    f"**Show this plane** for z plane {z_slice}."
+                )
         # Where to zoom: the region is outlined on the pictures below.
         z1, z2, z3, z4 = st.columns([1, 2, 2, 1], vertical_alignment="bottom")
         zoom = z1.select_slider(
@@ -1290,7 +1441,7 @@ def channels_view(work_dir: str) -> None:
         ):
             with st.spinner("reading the region…"):
                 st.session_state[f"{key}_zoom"] = _channel_pictures(
-                    work_dir, region
+                    work_dir, region, z_slice
                 )
         vc1, vc2 = st.columns(2)
         composite = vc1.checkbox(
@@ -1305,21 +1456,29 @@ def channels_view(work_dir: str) -> None:
             key=f"{key}_ruler",
             help=HELP["channels_ruler"],
         )
-        raw_pics = [_read_picture(p) for p in info["pictures"]]
+        prefix = _overlay_prefix(key, not (composite and show_ruler))
+        raw_pics = [_read_picture(p) for p in shown["pictures"]]
         if composite and len([p for p in raw_pics if p is not None]) >= 2:
             valid_pics = [p for p in raw_pics if p is not None]
             comp = ui.composite_channel_image(valid_pics)
             st.image(
                 _outlined(comp, region),
-                caption="Composite fluorescence view (false-color max over z)",
+                caption="Composite fluorescence view (false-color, "
+                f"{_shown_z(shown)})",
             )
-        cols = st.columns(min(4, max(1, len(info["pictures"]))))
+        cols = st.columns(min(4, max(1, len(shown["pictures"]))))
         for c, picture in enumerate(raw_pics):
             if picture is None:
                 cols[c % len(cols)].caption(f"channel {c}: no picture")
                 continue
             cols[c % len(cols)].image(
-                _outlined(picture, region), caption=f"channel {c}"
+                _outlined(picture, region),
+                caption=f"channel {c}"
+                + (
+                    ""
+                    if shown.get("z_slice") is None
+                    else f", {_shown_z(shown)}"
+                ),
             )
         zoomed = st.session_state.get(f"{key}_zoom")
         if not zoomed:
@@ -1330,7 +1489,7 @@ def channels_view(work_dir: str) -> None:
         y0, y1, x0, x1 = zoomed["region"]
         st.markdown(
             f"**The region** (y {y0:.0%}-{y1:.0%}, x {x0:.0%}-{x1:.0%}; "
-            f"pyramid level {zoomed['level']})"
+            f"{_shown_z(zoomed)}, pyramid level {zoomed['level']})"
         )
         z_pics = [
             p
@@ -1338,12 +1497,6 @@ def channels_view(work_dir: str) -> None:
             if p is not None
         ]
         if composite and z_pics:
-            prefix = (
-                "s0_"
-                if st.session_state.get("run_kind", core.RUN_KINDS[0])
-                != core.RUN_KINDS[0]
-                else ""
-            )
             diam_val = st.session_state.get(f"{prefix}cpd")
             ov_raw = str(st.session_state.get(f"{prefix}ov", "")).strip()
             try:
@@ -1359,6 +1512,9 @@ def channels_view(work_dir: str) -> None:
                 else None,
                 overlap_px=ov_val if show_ruler else None,
                 voxel_xy_um=float(vox_xy) if show_ruler and vox_xy else None,
+                scale=core.picture_scale(
+                    info["shape"], zoomed["region"], ui.picture_width(z_pics[0])
+                ),
             )
             st.image(
                 z_comp,
@@ -1994,6 +2150,21 @@ def plantseg_form(v: dict, k: str, others: list[str]) -> None:
 DEFAULT_LABELS = ["nuclei_labels", "cyto_labels", "cilia_labels"]
 
 
+def default_label(i: int) -> str:
+    """The label name segmentation *i* starts with.
+
+    Parameters
+    ----------
+    i : int
+        Its index.
+
+    Returns
+    -------
+    str
+    """
+    return DEFAULT_LABELS[i] if i < len(DEFAULT_LABELS) else f"labels_{i + 1}"
+
+
 def segmentations_form() -> list[dict]:
     """Several segmentations, one tab each."""
     n = st.columns(4)[0].number_input(
@@ -2003,10 +2174,7 @@ def segmentations_form() -> list[dict]:
         step=1,
         **_init("n_segs", value=2),
     )
-    defaults = [
-        DEFAULT_LABELS[i] if i < len(DEFAULT_LABELS) else f"labels_{i + 1}"
-        for i in range(int(n))
-    ]
+    defaults = [default_label(i) for i in range(int(n))]
     # A tab is named after its label_name as typed on the previous run.
     names = [
         f"{i + 1} · {st.session_state.get(f's{i}_lbl', defaults[i])}"
