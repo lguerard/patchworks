@@ -4524,3 +4524,107 @@ def test_memory_advice_reads_a_bounded_number_of_logs():
     at.run()  # the first step's, the last one read
     assert not any("SLURM logs to read" in c.value for c in at.caption)
     assert any("**segment** ran out of memory" in w.value for w in at.warning)
+
+
+def _failed_app(monkeypatch, answers=None):
+    """The app on a run ended by a lock, and what redrew the page since.
+
+    Parameters
+    ----------
+    monkeypatch : fixture
+        pytest's.
+    answers : dict, optional
+        Other answers, by command.
+
+    Returns
+    -------
+    tuple
+        The app, and the functions that called `st.rerun()`,
+        filled as the app runs.
+    """
+    pytest.importorskip("paramiko")
+    st = pytest.importorskip("streamlit")
+    status = {
+        "work_dir": "/scratch/run",
+        "segmentations": [],
+        "failures": [
+            {
+                "step": "merge",
+                "error": "LockException: Directory cannot be locked",
+                "log": "/l/merge.log",
+            }
+        ],
+    }
+    ssh = _FakeSSH(
+        {
+            "sbatch": "77\n",
+            "%i|%j": "",
+            "squeue": "DONE\n",
+            "scripts/status.py": json.dumps(status),
+            **(answers or {}),
+        },
+        files={
+            **_registry(_job()),
+            _job()["config"]: b"input: /data/other.czi\nwork_dir: /scratch/o\n"
+            b"label_name: loaded\nmethod: threshold\n",
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    reruns, real = [], st.rerun
+
+    def spy(*args, **kwargs):
+        """Note which function redraws the page.
+
+        Parameters
+        ----------
+        *args, **kwargs
+            As `st.rerun` takes them.
+        """
+        reruns.append(sys._getframe(1).f_code.co_name)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(st, "rerun", spy)
+    return at, reruns
+
+
+@pytest.mark.parametrize("how", ["Relaunch", "Unlock & Relaunch"])
+def test_relaunch_shows_the_new_run_at_once(monkeypatch, how):
+    """Its button is in the fragment: the list and cards are outside it."""
+    at, reruns = _failed_app(monkeypatch)
+    before = at.selectbox(key="job_pick").value
+    next(b for b in at.button if b.label == how).click().run()
+    assert not at.exception
+    # Then the monitor's own, as that run has ended: the note outlives it.
+    assert reruns == ["relaunch", "monitor"]
+    picked = at.selectbox(key="job_pick").value
+    # Sent to the browser: a list reset by leaving its value out showed the
+    # run it had before, beside the new run's card and steps.
+    assert at.selectbox(key="job_pick").proto.set_value
+    assert picked != before and len(at.selectbox(key="job_pick").options) == 2
+    assert picked in _html(at)  # its card
+    (note,) = [s.value for s in at.success if "relaunched" in s.value]
+    assert picked in note and "SLURM job 77" in note
+    at.run()  # said once
+    assert not [s for s in at.success if "relaunched" in s.value]
+
+
+def test_a_relaunch_that_fails_says_why(monkeypatch):
+    at, reruns = _failed_app(monkeypatch, {"sbatch": "\n"})
+    next(b for b in at.button if b.label == "Relaunch").click().run()
+    assert not at.exception
+    assert not reruns  # nothing new to show, and the error stays
+    assert any("sbatch failed" in e.value for e in at.error)
+    assert len(at.selectbox(key="job_pick").options) == 1
+
+
+def test_loading_a_failed_runs_config_redraws_the_form(monkeypatch):
+    at, reruns = _failed_app(monkeypatch)
+    at.button(key="load_failed_cfg").click().run()
+    assert not at.exception
+    assert reruns == ["job_failures"]
+    assert at.text_input(key="input").value == "/data/other.czi"
+    assert any("see 1 · Configure" in s.value for s in at.success)
+    at.run()
+    assert not [s for s in at.success if "see 1 · Configure" in s.value]

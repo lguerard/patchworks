@@ -3471,6 +3471,62 @@ STATE_COLORS = {
 }
 
 
+def _load_from_job(path: str, wf_dir: str) -> None:
+    """:func:`load_run` from the Jobs tab, which says how it went too.
+
+    Parameters
+    ----------
+    path : str
+        The run's config on the cluster.
+    wf_dir : str
+        The workflow folder on the cluster.
+    """
+    load_run(path, wf_dir)
+    kind, text = st.session_state["load_note"]
+    st.session_state["job_note"] = (
+        kind,
+        text if kind == "error" else f"{text} (see 1 · Configure)",
+    )
+
+
+def relaunch(job: dict, setup: str) -> None:
+    """The run's own command again, as a new run; and the page redrawn on it.
+
+    Its buttons are in the part of the page redrawn alone: without the
+    rerun, the job list, the cards and the header would not have the new run.
+
+    Parameters
+    ----------
+    job : dict
+        The run, as the registry records it.
+    setup : str
+        The setup line to use if the run did not record its own.
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    started = start_job(
+        client,
+        wf_dir=wf_dir,
+        setup=job.get("setup", setup),
+        inner=job["inner"],
+        name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
+        mode=job["mode"],
+        slurm=job.get("slurm") or {},
+        record={k: job[k] for k in ("config", "work_dir", "kind") if k in job},
+    )
+    if started is None:
+        return  # start_job said why, here
+    ident = (
+        f"SLURM job {started['slurm_job']}"
+        if started.get("slurm_job")
+        else f"PID {started['pid']} on the login node"
+    )
+    st.session_state["job_note"] = (
+        "ok",
+        f"relaunched as {started['name']} ({ident}), shown below",
+    )
+    st.rerun()
+
+
 def job_actions(
     job: dict,
     state: str,
@@ -3630,21 +3686,7 @@ def job_actions(
                 help="the same command again: it resumes where this one "
                 "stopped",
             ):
-                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                start_job(
-                    client,
-                    wf_dir=wf_dir,
-                    setup=job.get("setup", setup_cmd),
-                    inner=job["inner"],
-                    name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
-                    mode=job["mode"],
-                    slurm=job.get("slurm") or {},
-                    record={
-                        k: job[k]
-                        for k in ("config", "work_dir", "kind")
-                        if k in job
-                    },
-                )
+                relaunch(job, setup_cmd)
 
 
 def clear_jobs(container, jobs: list[dict], text: str, picked: dict) -> None:
@@ -4432,13 +4474,14 @@ def job_failures(
         if not alive and job:
             rec_cols = st.columns(2)
             if job.get("config"):
-                rec_cols[0].button(
+                if rec_cols[0].button(
                     "Load config into 1 · Configure",
                     icon=":material/tune:",
                     key="load_failed_cfg",
-                    on_click=load_run,
+                    on_click=_load_from_job,
                     args=(job["config"], wf_dir),
-                )
+                ):
+                    st.rerun()  # the form is outside this fragment
             has_lock = any(
                 "lockexception" in str(f.get("error") or "").lower()
                 or "cannot be locked" in str(f.get("error") or "").lower()
@@ -4460,21 +4503,7 @@ def job_failures(
                         timeout=300,
                     )
                     if rc == 0:
-                        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                        start_job(
-                            client,
-                            wf_dir=wf_dir,
-                            setup=job.get("setup", setup_cmd),
-                            inner=job["inner"],
-                            name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
-                            mode=job["mode"],
-                            slurm=job.get("slurm") or {},
-                            record={
-                                k: job[k]
-                                for k in ("config", "work_dir", "kind")
-                                if k in job
-                            },
-                        )
+                        relaunch(job, setup_cmd)
                     else:
                         st.error(core.explain_remote_error(err or out))
     if failed:
@@ -5954,6 +5983,10 @@ def job_cards(jobs: list[dict], pick: int) -> None:
 
 
 with tab_jobs:
+    # What a button of the fragment below did before it redrew the page.
+    job_note = st.session_state.get("job_note")
+    if job_note:
+        (st.success if job_note[0] == "ok" else st.error)(job_note[1])
     text = read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
     jobs = core.parse_registry(text)
     if not jobs:
@@ -5966,11 +5999,13 @@ with tab_jobs:
             c1, c2, c3 = st.columns([6, 2, 1], vertical_alignment="bottom")
             # By name, not by place in the list: a launch adds one on top.
             places = {j["name"]: i for i, j in reversed([*enumerate(jobs)])}
+            # Set, not reset: the browser keeps showing the run it had when
+            # the key is only removed.
             if st.session_state.get("newest_job") != jobs[0]["name"]:
                 st.session_state["newest_job"] = jobs[0]["name"]
-                st.session_state.pop("job_pick", None)  # show the new run
-            if st.session_state.get("job_pick") not in places:
-                st.session_state.pop("job_pick", None)  # taken off the list
+                st.session_state["job_pick"] = jobs[0]["name"]
+            if st.session_state.get("job_pick") not in places:  # taken off
+                st.session_state["job_pick"] = jobs[0]["name"]
             pick = places[
                 c1.selectbox(
                     "job",
@@ -6174,6 +6209,8 @@ with tab_jobs:
 
         monitor()
         page["drawn"] = True
+    # Said: only now, as the fragment may redraw the page while first drawn.
+    st.session_state.pop("job_note", None)
 
 draw_header(count_active(jobs))
 
