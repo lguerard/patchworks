@@ -3434,6 +3434,107 @@ def test_app_v3_recipes_and_autofix_qos():
     assert not any("'rtx4090-1day' is not one" in e.value for e in at.error)
 
 
+def _html(at) -> str:
+    """The HTML the page holds.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app.
+
+    Returns
+    -------
+    str
+    """
+    return "\n".join(h.proto.body for h in at.get("html"))
+
+
+def _registry(*jobs) -> dict:
+    """The fake cluster's files: the jobs registry.
+
+    Parameters
+    ----------
+    *jobs : dict
+        The jobs, oldest first.
+
+    Returns
+    -------
+    dict
+    """
+    text = "".join(core.registry_line(j) for j in jobs)
+    return {f"{WF}/{core.REGISTRY}": text.encode()}
+
+
+ACTIVE = re.compile(r"\d+ active</span>")  # the header's badge
+
+
+def test_the_header_yaml_button_follows_the_form_at_once():
+    """Enabled by the edit that completes the config, not by the next."""
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/x.czi")
+    at.run()
+    assert at.button(key="hdr_inspect_yaml").disabled
+    at.text_input(key="work_dir").set_value("/scratch/run").run()
+    assert not at.button(key="hdr_inspect_yaml").disabled
+    at.text_input(key="work_dir").set_value("").run()
+    assert at.button(key="hdr_inspect_yaml").disabled
+
+
+def test_the_header_counts_the_runs_in_the_queue():
+    """Every run of this folder's in the queue, not the one shown alone;
+    not another folder's, nor one that ended."""
+    pytest.importorskip("paramiko")
+    jobs = [_job(name=f"r{i}_1", slurm_job=str(40 + i)) for i in range(4)]
+    ssh = _FakeSSH(
+        {
+            "%i|%j": "".join(
+                f"{i}|pw-r|RUNNING|None|1:00|1:00:00|scicore\n"
+                for i in (41, 43, 99)
+            ),
+            "%i %T": "RUNNING\n",
+        },
+        files=_registry(*jobs),
+    )
+    at = _app(
+        ssh,
+        input="/x.czi",
+        work_dir="/scratch/run",
+        alive_elsewhere_1=True,  # another cluster's
+        alive_r0_1=True,  # ended since
+    )
+    at.run()
+    assert not at.exception
+    assert "2 active" in _html(at)
+    ssh.answers.update({"%i|%j": "", "%i %T": "DONE\n"})
+    at.run()
+    assert "pw-header" in _html(at) and not ACTIVE.search(_html(at))
+
+
+def test_the_header_shows_before_a_connection():
+    testing = pytest.importorskip("streamlit.testing.v1")
+    pytest.importorskip("paramiko")
+    at = testing.AppTest.from_file(
+        str(ROOT / "workflow/launcher/app.py"), default_timeout=30
+    )
+    at.session_state["n_active"] = (("u@host:22", WF), 3)
+    at.run()
+    assert "Not connected" in _html(at)
+    assert not ACTIVE.search(_html(at))
+
+
+def test_active_jobs_and_the_queue():
+    jobs = [
+        {"name": "a", "slurm_job": "1"},
+        {"name": "b", "slurm_job": 2},
+        {"name": "c", "pid": "7"},
+    ]
+    queue = core.parse_queue("1|pw-a|PENDING|Priority|0:00|1:00:00|x\n")
+    assert core.alive_in_queue(jobs, queue) == {"a": True, "b": False}
+    state = {"alive_a": True, "alive_b": False, "alive_gone": True}
+    assert core.active_jobs(jobs, state) == 1
+    assert core.active_jobs([], state) == 0
+
+
 def test_the_theme_defines_the_colors_it_uses():
     """Streamlit defines none on its page: borders and marks were lost."""
     import ui_style as ui

@@ -3276,6 +3276,51 @@ def registry_without(text: str, names: set[str]) -> str:
     return "".join(kept)
 
 
+def alive_in_queue(
+    jobs: list[dict[str, Any]], queue: list[dict[str, str]]
+) -> dict[str, bool]:
+    """Whether each SLURM job of *jobs* is in the queue.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The launched runs. Those on the login node are left out: the queue
+        says nothing of them.
+    queue : list of dict
+        All your patchworks jobs in the queue (:func:`parse_queue`).
+
+    Returns
+    -------
+    dict of str to bool
+        `{job name: in the queue}`.
+    """
+    ids = {row["job"] for row in queue}
+    return {
+        j["name"]: str(j["slurm_job"]) in ids
+        for j in jobs
+        if j.get("slurm_job") and j.get("name")
+    }
+
+
+def active_jobs(jobs: list[dict[str, Any]], state: Any) -> int:
+    """How many of *jobs* are known to run or wait in the queue.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The registry's jobs: another cluster's, or one taken off the list,
+        does not count.
+    state : mapping
+        The session state, with an `alive_<name>` flag per job looked at.
+
+    Returns
+    -------
+    int
+    """
+    names = {j.get("name") for j in jobs}
+    return sum(state.get(f"alive_{name}") is True for name in names)
+
+
 # Which of the registry's jobs still run: all your SLURM jobs (squeue with
 # a list of ids fails as a whole once one id is purged) and each PID.
 def running_command(jobs: list[dict[str, Any]]) -> str:

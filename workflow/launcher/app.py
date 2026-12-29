@@ -2919,6 +2919,12 @@ def _set_qos(qos: str) -> None:
     st.session_state["ctrl_qos"] = qos
 
 
+def _place() -> tuple:
+    """The cluster and workflow folder in use: what a resource change made
+    in the session belongs to."""
+    return st.session_state.get("ssh_target", ""), wf_dir
+
+
 def _apply_qos_fixes(profile_hash: int, fixes: dict[str, str]) -> None:
     """Store one-click Auto-fix QOS overrides for the current profile."""
     existing = st.session_state.get("auto_qos_overrides") or {}
@@ -4766,16 +4772,53 @@ with st.sidebar:
         if cap_html:
             st.html(cap_html)
 
-st.html(
-    ui.brand_header_html(
-        st.session_state.get("ssh_target", ""),
-        wf_dir,
-        connected=get_client() is not None,
-        dataset=st.session_state.get("input", ""),
-        gpu_summary=core.cluster_gpu_summary(
-            st.session_state.get("cluster_info")
-        ),
+# Its place is at the top, but how many jobs run is known once the Jobs tab
+# is drawn: filled now with the last count, and again at the end.
+_header = st.empty()
+
+
+def draw_header(n_active: int) -> None:
+    """The bar at the top of the page.
+
+    Parameters
+    ----------
+    n_active : int
+        How many launched jobs run or wait in the queue.
+    """
+    _header.html(
+        ui.brand_header_html(
+            st.session_state.get("ssh_target", ""),
+            wf_dir,
+            connected=get_client() is not None,
+            n_active=n_active,
+            dataset=st.session_state.get("input", ""),
+            gpu_summary=core.cluster_gpu_summary(
+                st.session_state.get("cluster_info")
+            ),
+        )
     )
+
+
+def count_active(jobs: list[dict]) -> int:
+    """How many of the registry's jobs are active, kept for the next redraw.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        The jobs launched from this workflow folder.
+
+    Returns
+    -------
+    int
+    """
+    n = core.active_jobs(jobs, st.session_state)
+    st.session_state["n_active"] = (_place(), n)
+    return n
+
+
+_last_place, _last_active = st.session_state.get("n_active", (None, 0))
+draw_header(
+    _last_active if get_client() is not None and _last_place == _place() else 0
 )
 
 # Simple or Advanced, kept while the page is away (no connection yet, or
@@ -4803,14 +4846,10 @@ u_left.caption(
     f"{st.session_state['ssh_target']} · `{wf_dir}` · "
     "Cluster & SSH drawer: top-left sidebar toggle"
 )
-if u_right.button(
-    "Inspect YAML",
-    icon=":material/code:",
-    key="hdr_inspect_yaml",
-    disabled=not st.session_state.get("files"),
-    help="Open all generated YAML config files in a preview dialog.",
-):
-    yaml_inspector_dialog(st.session_state["files"])
+# Filled once Configure has built the configs: drawn here, the button would
+# show the last redraw's. A container, not an `st.empty()`, which would blank
+# the button during each redraw.
+hdr_yaml = u_right.container()
 
 tab_config, tab_launch, tab_jobs = st.tabs(
     [
@@ -4964,6 +5003,15 @@ with tab_config:
                 save_template_form(draft)
         st.session_state["files"] = files
         st.session_state["run_name"] = name if files else None
+
+    if hdr_yaml.button(
+        "Inspect YAML",
+        icon=":material/code:",
+        key="hdr_inspect_yaml",
+        disabled=not files,
+        help="Open all generated YAML config files in a preview dialog.",
+    ):
+        yaml_inspector_dialog(files)
 
     with col_rail:
         with section(
@@ -5441,6 +5489,7 @@ with tab_jobs:
 
         # Refreshed while the job runs; once it has ended, nothing changes.
         alive_key = f"alive_{jobs[pick]['name']}"
+        page = {"drawn": False}  # True once only the fragment is redrawn
 
         @st.fragment(
             run_every=15
@@ -5486,8 +5535,19 @@ with tab_jobs:
                 "COMPLETING",
             )
             was_alive = st.session_state.get(alive_key, True)
+            was_active = core.active_jobs(jobs, st.session_state)
+            if job.get("slurm_job") and not data.get("queue_error"):
+                # The queue lists the other runs' controllers too.
+                for name, queued in core.alive_in_queue(
+                    jobs, data["queue"]
+                ).items():
+                    st.session_state[f"alive_{name}"] = queued
             st.session_state[alive_key] = alive
-            if was_alive != alive:  # started or ended: (un)set auto-refresh
+            if was_alive != alive or (
+                # The header, outside this fragment, shows how many.
+                page["drawn"]
+                and was_active != core.active_jobs(jobs, st.session_state)
+            ):  # started or ended: (un)set auto-refresh
                 st.rerun()
             job_actions(
                 job,
@@ -5613,6 +5673,9 @@ with tab_jobs:
                 )
 
         monitor()
+        page["drawn"] = True
+
+draw_header(count_active(jobs))
 
 # The page was drawn to the end without reaching Launch (a config problem
 # hid it): a click from before must not launch later, when it shows again.
