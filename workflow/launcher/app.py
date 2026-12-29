@@ -1498,22 +1498,25 @@ def channels_view(work_dir: str) -> None:
         ]
         if composite and z_pics:
             diam_val = st.session_state.get(f"{prefix}cpd")
-            ov_raw = str(st.session_state.get(f"{prefix}ov", "")).strip()
-            try:
-                ov_val = float(ov_raw) if ov_raw and ov_raw != "auto" else None
-            except ValueError:
-                ov_val = None
+            overlap = core.overlap_yx(st.session_state.get(f"{prefix}ov"))
+            # Both in the pixels of the level segmented (one for the run).
+            level = int(st.session_state.get("level") or 0)
+            factor, measured = core.level_factor(info, level)
             vox = info.get("voxel_um") or {}
             vox_xy = vox.get("x") or vox.get("y")
+            fy, fx = factor or (1.0, 1.0)
+            drawn = show_ruler and factor is not None
             z_comp = ui.composite_channel_image(
                 z_pics,
-                diameter_px=float(diam_val)
-                if show_ruler and diam_val
+                diameter_px=(float(diam_val) * fy, float(diam_val) * fx)
+                if drawn and diam_val
                 else None,
-                overlap_px=ov_val if show_ruler else None,
+                overlap_px=(overlap[0] * fy, overlap[1] * fx)
+                if drawn and overlap
+                else None,
                 voxel_xy_um=float(vox_xy) if show_ruler and vox_xy else None,
                 scale=core.picture_scale(
-                    info["shape"], zoomed["region"], ui.picture_width(z_pics[0])
+                    info["shape"], zoomed["region"], ui.picture_size(z_pics[0])
                 ),
             )
             st.image(
@@ -1521,6 +1524,25 @@ def channels_view(work_dir: str) -> None:
                 caption="Composite zoom"
                 + (" (with calibrated ruler)" if show_ruler else ""),
             )
+            if show_ruler and factor is None:
+                st.warning(
+                    f"No diameter nor overlap drawn: the image has no level "
+                    f"{level} (0 to {len(info['level_shapes']) - 1}).",
+                    icon=":material/layers_clear:",
+                )
+            elif show_ruler and level:
+                st.caption(
+                    f"The diameter and the overlap are in pixels of level "
+                    f"{level}, the one segmented: each is "
+                    f"{fy:.3g} × {fx:.3g} of the image's (y × x)."
+                    + (
+                        ""
+                        if measured
+                        else " Assumed, each level half the one before: the "
+                        "workflow on the cluster is too old to say (update "
+                        "it, then **Show** again)."
+                    )
+                )
         cols = st.columns(min(2, max(1, len(zoomed["pictures"]))))
         for c, path in enumerate(zoomed["pictures"]):
             picture = _read_picture(path)
@@ -3449,6 +3471,62 @@ STATE_COLORS = {
 }
 
 
+def _load_from_job(path: str, wf_dir: str) -> None:
+    """:func:`load_run` from the Jobs tab, which says how it went too.
+
+    Parameters
+    ----------
+    path : str
+        The run's config on the cluster.
+    wf_dir : str
+        The workflow folder on the cluster.
+    """
+    load_run(path, wf_dir)
+    kind, text = st.session_state["load_note"]
+    st.session_state["job_note"] = (
+        kind,
+        text if kind == "error" else f"{text} (see 1 · Configure)",
+    )
+
+
+def relaunch(job: dict, setup: str) -> None:
+    """The run's own command again, as a new run; and the page redrawn on it.
+
+    Its buttons are in the part of the page redrawn alone: without the
+    rerun, the job list, the cards and the header would not have the new run.
+
+    Parameters
+    ----------
+    job : dict
+        The run, as the registry records it.
+    setup : str
+        The setup line to use if the run did not record its own.
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    started = start_job(
+        client,
+        wf_dir=wf_dir,
+        setup=job.get("setup", setup),
+        inner=job["inner"],
+        name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
+        mode=job["mode"],
+        slurm=job.get("slurm") or {},
+        record={k: job[k] for k in ("config", "work_dir", "kind") if k in job},
+    )
+    if started is None:
+        return  # start_job said why, here
+    ident = (
+        f"SLURM job {started['slurm_job']}"
+        if started.get("slurm_job")
+        else f"PID {started['pid']} on the login node"
+    )
+    st.session_state["job_note"] = (
+        "ok",
+        f"relaunched as {started['name']} ({ident}), shown below",
+    )
+    st.rerun()
+
+
 def job_actions(
     job: dict,
     state: str,
@@ -3608,21 +3686,7 @@ def job_actions(
                 help="the same command again: it resumes where this one "
                 "stopped",
             ):
-                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                start_job(
-                    client,
-                    wf_dir=wf_dir,
-                    setup=job.get("setup", setup_cmd),
-                    inner=job["inner"],
-                    name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
-                    mode=job["mode"],
-                    slurm=job.get("slurm") or {},
-                    record={
-                        k: job[k]
-                        for k in ("config", "work_dir", "kind")
-                        if k in job
-                    },
-                )
+                relaunch(job, setup_cmd)
 
 
 def clear_jobs(container, jobs: list[dict], text: str, picked: dict) -> None:
@@ -3700,6 +3764,8 @@ def queue_view(rows: list[dict]) -> None:
 # The logs' last lines, fetched together once per refresh (fetch_job).
 _TAILS: dict[str, str] = {}
 TAIL_LINES = 300
+# Steps in the Jobs tab's table; the memory advice looks at all of them.
+SHOWN_STEPS = 40
 
 
 def _fetch_tails(paths) -> None:
@@ -3721,6 +3787,61 @@ def _fetch_tails(paths) -> None:
         stdin_text="".join(f"{p}\n" for p in paths),
     )
     _TAILS.update(core.parse_tails(out, paths))
+
+
+# Ended attempts' SLURM logs read per refresh, beyond the page's own.
+ENDED_LOGS = 60
+
+
+def _ended_verdicts() -> dict:
+    """Why SLURM ended the attempts looked at so far, on this cluster.
+
+    Kept for the session: an ended attempt's log does not change.
+
+    Returns
+    -------
+    dict
+        `{log: why}`; None when SLURM did not end it, "" when its log was
+        empty or missing the first time (asked once more).
+    """
+    return st.session_state.setdefault("ended_verdicts", {}).setdefault(
+        st.session_state.get("ssh_target", ""), {}
+    )
+
+
+def _read_ended(steps: list[dict]) -> int:
+    """Look at why the run's attempts ended, a bounded number per refresh.
+
+    Parameters
+    ----------
+    steps : list of dict
+        All the run's steps.
+
+    Returns
+    -------
+    int
+        How many logs are left for the next refreshes.
+    """
+    seen = _ended_verdicts()
+    logs = [p for p in core.ended_logs(steps) if p not in _TAILS]
+    new = [p for p in logs if p not in seen]
+    ask = (new + [p for p in logs if seen.get(p) == ""])[:ENDED_LOGS]
+    if ask:
+        _, out, _ = run(
+            client,
+            core.tails_command(60),
+            login=False,
+            timeout=60,
+            stdin_text="".join(f"{p}\n" for p in ask),
+        )
+        if out.count(core.TAIL_MARK) < len(ask):
+            return len(new)  # not an answer: asked again next time
+        for path, text in core.parse_tails(out, ask).items():
+            first = path not in seen
+            seen[path] = (
+                "" if first and not text.strip() else core.why_killed(text)
+            )
+    return max(0, len(new) - ENDED_LOGS)
 
 
 def _tail(path: str, lines: int = 60) -> str:
@@ -3834,7 +3955,11 @@ def fetch_job(job: dict, setup: str) -> dict:
             path
             for step in [s for s in data["steps"] if s["state"] != "done"][-5:]
             # Those that failed for good: whether their memory ran out.
-            + [s for s in data["steps"][-40:] if s["state"] == "failed"]
+            + [
+                s
+                for s in data["steps"][-SHOWN_STEPS:]
+                if s["state"] == "failed"
+            ]
             + [
                 s
                 for s in data["steps"]
@@ -3846,10 +3971,11 @@ def fetch_job(job: dict, setup: str) -> dict:
         # Why the earlier attempts failed: what SLURM wrote at their end.
         + [
             e["slurm_log"]
-            for step in data["steps"][-40:]
+            for step in data["steps"][-SHOWN_STEPS:]
             for e in step["earlier"]
         ]
     )
+    data["unread"] = _read_ended(data["steps"])
     return data
 
 
@@ -4018,6 +4144,8 @@ def earlier_attempts(step: dict) -> list[str]:
 def _killed(attempt: dict) -> str | None:
     """Why SLURM ended an attempt at a step, from its SLURM log.
 
+    Never fetches one: a log not read yet (:func:`_read_ended`) says None.
+
     Parameters
     ----------
     attempt : dict
@@ -4028,7 +4156,9 @@ def _killed(attempt: dict) -> str | None:
     str or None
     """
     log = attempt.get("slurm_log")
-    return core.why_killed(_tail(log)) if log else None
+    if log in _TAILS:
+        return core.why_killed(_tail(log))
+    return _ended_verdicts().get(log) or None
 
 
 def memory_advice(steps: list[dict]) -> list[str]:
@@ -4103,7 +4233,7 @@ def apply_memory_button(steps: list[dict]) -> None:
         st.rerun()  # the whole page: Cluster resources is in another tab
 
 
-def steps_view(steps: list[dict], queue: list[dict]) -> None:
+def steps_view(steps: list[dict], queue: list[dict], unread: int = 0) -> None:
     """The workflow's steps: where each runs, and the log of each one not
     done.
 
@@ -4113,6 +4243,8 @@ def steps_view(steps: list[dict], queue: list[dict]) -> None:
         From the controller's log.
     queue : list of dict
         Your jobs in the queue, for their states.
+    unread : int, optional
+        How many ended attempts' logs were not read yet (default 0).
     """
     if not steps:
         return
@@ -4127,18 +4259,30 @@ def steps_view(steps: list[dict], queue: list[dict]) -> None:
             "SLURM job": s["slurm_job"] or "",
             "earlier attempts": "; ".join(earlier_attempts(s)),
         }
-        for s in steps[-40:]
+        for s in steps[-SHOWN_STEPS:]
     ]
-    advice = memory_advice(steps[-40:])
+    advice = memory_advice(steps)  # any step may have run out, not the last
     with section(
         ":material/account_tree: Steps",
         f"{sum(s['state'] == 'done' for s in steps)} of {len(steps)} done; "
-        "the latest attempt of each",
+        "the latest attempt of each"
+        + (
+            f", the last {SHOWN_STEPS} steps"
+            if len(steps) > SHOWN_STEPS
+            else ""
+        ),
     ):
         st.dataframe(rows, hide_index=True)
         for text in advice:
             st.warning(text, icon=":material/memory:")
-        apply_memory_button(steps[-40:])
+        if unread:
+            st.caption(
+                f":material/hourglass_top: {unread} more ended attempts' "
+                f"SLURM logs to read ({ENDED_LOGS} per refresh, the largest "
+                "memory first): until then, the memory advice may miss a "
+                "step. **Refresh** reads the next ones."
+            )
+        apply_memory_button(steps)
         open_steps = [s for s in steps if s["state"] != "done"][-5:]
         for s in open_steps:
             state = states.get(s["slurm_job"] or "", s["state"])
@@ -4330,13 +4474,14 @@ def job_failures(
         if not alive and job:
             rec_cols = st.columns(2)
             if job.get("config"):
-                rec_cols[0].button(
+                if rec_cols[0].button(
                     "Load config into 1 · Configure",
                     icon=":material/tune:",
                     key="load_failed_cfg",
-                    on_click=load_run,
+                    on_click=_load_from_job,
                     args=(job["config"], wf_dir),
-                )
+                ):
+                    st.rerun()  # the form is outside this fragment
             has_lock = any(
                 "lockexception" in str(f.get("error") or "").lower()
                 or "cannot be locked" in str(f.get("error") or "").lower()
@@ -4358,21 +4503,7 @@ def job_failures(
                         timeout=300,
                     )
                     if rc == 0:
-                        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                        start_job(
-                            client,
-                            wf_dir=wf_dir,
-                            setup=job.get("setup", setup_cmd),
-                            inner=job["inner"],
-                            name=f"{job['name'].rsplit('_', 1)[0]}_{stamp}",
-                            mode=job["mode"],
-                            slurm=job.get("slurm") or {},
-                            record={
-                                k: job[k]
-                                for k in ("config", "work_dir", "kind")
-                                if k in job
-                            },
-                        )
+                        relaunch(job, setup_cmd)
                     else:
                         st.error(core.explain_remote_error(err or out))
     if failed:
@@ -5342,7 +5473,7 @@ with tab_config:
         ):
             st.html(ui.layer_stack_html(segs))
             st.html(
-                ui.pipeline_dag_svg(
+                ui.pipeline_dag_html(
                     shared,
                     segs,
                     relations,
@@ -5852,6 +5983,10 @@ def job_cards(jobs: list[dict], pick: int) -> None:
 
 
 with tab_jobs:
+    # What a button of the fragment below did before it redrew the page.
+    job_note = st.session_state.get("job_note")
+    if job_note:
+        (st.success if job_note[0] == "ok" else st.error)(job_note[1])
     text = read_remote(client, f"{wf_dir}/{core.REGISTRY}") or ""
     jobs = core.parse_registry(text)
     if not jobs:
@@ -5864,11 +5999,13 @@ with tab_jobs:
             c1, c2, c3 = st.columns([6, 2, 1], vertical_alignment="bottom")
             # By name, not by place in the list: a launch adds one on top.
             places = {j["name"]: i for i, j in reversed([*enumerate(jobs)])}
+            # Set, not reset: the browser keeps showing the run it had when
+            # the key is only removed.
             if st.session_state.get("newest_job") != jobs[0]["name"]:
                 st.session_state["newest_job"] = jobs[0]["name"]
-                st.session_state.pop("job_pick", None)  # show the new run
-            if st.session_state.get("job_pick") not in places:
-                st.session_state.pop("job_pick", None)  # taken off the list
+                st.session_state["job_pick"] = jobs[0]["name"]
+            if st.session_state.get("job_pick") not in places:  # taken off
+                st.session_state["job_pick"] = jobs[0]["name"]
             pick = places[
                 c1.selectbox(
                     "job",
@@ -6012,14 +6149,14 @@ with tab_jobs:
                 # How far it got and its steps first; then what failed (with
                 # its logs) and what it made; the controller's log last.
                 status = job_progress(job, data["steps"], data["status"])
-                steps_view(data["steps"], data["queue"])
+                steps_view(data["steps"], data["queue"], data["unread"])
                 if status:
                     job_failures(
                         status,
                         job=job,
                         alive=alive,
                         setup=setup,
-                        advice=memory_advice(data["steps"][-40:]),
+                        advice=memory_advice(data["steps"]),
                     )
                     job_results(status)
             with st.expander(
@@ -6072,6 +6209,8 @@ with tab_jobs:
 
         monitor()
         page["drawn"] = True
+    # Said: only now, as the fragment may redraw the page while first drawn.
+    st.session_state.pop("job_note", None)
 
 draw_header(count_active(jobs))
 

@@ -342,7 +342,8 @@ HELP = {
     "fluorescence composite image on a dark background.",
     "channels_ruler": "Draw the active segmentation's calibrated diameter "
     "circle, overlap halo ring, and a µm scale bar on the zoomed composite, "
-    "all at the picture's own scale.",
+    "all at the picture's own scale. The diameter and the overlap are in "
+    "pixels of the *level* segmented.",
     "channels_overlay": "Which segmentation's diameter and overlap the ruler "
     "draws on the zoomed composite: each has its own.",
     "channels_z_mode": "**MIP (max over z)**: each pixel's brightest value "

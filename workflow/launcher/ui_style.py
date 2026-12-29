@@ -1,10 +1,14 @@
-"""UI styling, SVG diagrams, and HTML components for the Streamlit launcher.
+"""UI styling, diagrams, and HTML components for the Streamlit launcher.
 
 All functions in this module are pure (no Streamlit imports or SSH calls), so
 they can be unit-tested directly without spinning up `AppTest`. Dynamic text
-is always HTML-escaped, icons are inline Lucide-style SVGs (no emojis), and
-colors derive from Streamlit's theme variables with safe `color-mix()` borders
-so both dark and light themes preserve legible contrast.
+is always HTML-escaped, icons are Lucide-style shapes (no emojis), and colors
+derive from Streamlit's theme variables with safe `color-mix()` borders so
+both dark and light themes preserve legible contrast.
+
+`st.html` removes every `<svg>` in the browser (it keeps HTML only): icons are
+masks set by the stylesheet, filled with the text color around them, and the
+pipeline is drawn with HTML boxes and borders.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
+from urllib.parse import quote
 
 # Fluorescence-inspired channel accent colors for the live DAG nodes.
 _CHANNEL_COLORS = ("#38bdf8", "#34d399", "#fbbf24", "#fb7185")
@@ -33,65 +38,72 @@ def _esc(value: Any) -> str:
     return html.escape(str("" if value is None else value), quote=True)
 
 
-def _svg_check(size: int = 12) -> str:
-    """Inline SVG check icon.
+# The icons' drawings: what is inside a 24 x 24 `svg`, stroked.
+_ICONS = {
+    "check": "<polyline points='20 6 9 17 4 12'/>",
+    "alert": "<circle cx='12' cy='12' r='10'/>"
+    "<line x1='12' y1='8' x2='12' y2='12'/>"
+    "<line x1='12' y1='16' x2='12.01' y2='16'/>",
+    "dot": "<circle cx='12' cy='12' r='9' fill='#000'/>",
+    "grid": "<rect x='3' y='3' width='7' height='7' rx='1'/>"
+    "<rect x='14' y='3' width='7' height='7' rx='1'/>"
+    "<rect x='3' y='14' width='7' height='7' rx='1'/>"
+    "<rect x='14' y='14' width='7' height='7' rx='1'/>",
+}
+
+
+def _icon(name: str, size: int = 12) -> str:
+    """An icon, in the color of the text around it.
 
     Parameters
     ----------
+    name : str
+        One of :data:`_ICONS`.
     size : int, optional
         Width and height in pixels (default 12).
 
     Returns
     -------
     str
+        An empty element that the stylesheet's mask (:func:`_icons_css`)
+        gives its shape; hidden from screen readers.
     """
     return (
-        f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" '
-        'stroke="currentColor" stroke-width="2.6" stroke-linecap="round" '
-        'stroke-linejoin="round" aria-hidden="true">'
-        '<polyline points="20 6 9 17 4 12"/></svg>'
+        f'<span class="pw-icon pw-icon-{_esc(name)}" aria-hidden="true" '
+        f'style="width:{int(size)}px;height:{int(size)}px;"></span>'
     )
 
 
-def _svg_alert(size: int = 12) -> str:
-    """Inline SVG warning/alert icon.
-
-    Parameters
-    ----------
-    size : int, optional
-        Width and height in pixels (default 12).
+def _icons_css() -> str:
+    """The rules that draw the icons.
 
     Returns
     -------
     str
+        One mask per icon, its `svg` percent-encoded in a data URI.
     """
-    return (
-        f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" '
-        'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
-        'stroke-linejoin="round" aria-hidden="true">'
-        '<circle cx="12" cy="12" r="10"/>'
-        '<line x1="12" y1="8" x2="12" y2="12"/>'
-        '<line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
-    )
-
-
-def _svg_dot(size: int = 10) -> str:
-    """Inline SVG status circle icon.
-
-    Parameters
-    ----------
-    size : int, optional
-        Width and height in pixels (default 10).
-
-    Returns
-    -------
-    str
-    """
-    return (
-        f'<svg width="{size}" height="{size}" viewBox="0 0 12 12" '
-        'fill="currentColor" aria-hidden="true">'
-        '<circle cx="6" cy="6" r="4.5"/></svg>'
-    )
+    rules = [
+        ".pw-icon {\n"
+        "  display: inline-block;\n"
+        "  flex-shrink: 0;\n"
+        "  vertical-align: -0.12em;\n"
+        "  background-color: currentColor;\n"
+        "  -webkit-mask: var(--pw-icon) center / contain no-repeat;\n"
+        "  mask: var(--pw-icon) center / contain no-repeat;\n"
+        "}\n"
+    ]
+    for name, drawing in _ICONS.items():
+        svg = (
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' "
+            "fill='none' stroke='#000' stroke-width='2.5' "
+            f"stroke-linecap='round' stroke-linejoin='round'>{drawing}</svg>"
+        )
+        rules.append(
+            f".pw-icon-{name} {{\n"
+            f'  --pw-icon: url("data:image/svg+xml,{quote(svg)}");\n'
+            "}\n"
+        )
+    return "".join(rules)
 
 
 def theme_css(primary: str | None = None) -> str:
@@ -127,7 +139,7 @@ def theme_css(primary: str | None = None) -> str:
         "}\n"
     )
     return (
-        f"<style>\n{variables}"
+        f"<style>\n{variables}{_icons_css()}"
         + """
 /* Keep live auto-refresh regions crisp instead of dimming while redrawing. */
 [data-stale='true'] { opacity: 1 !important; transition: none !important; }
@@ -344,6 +356,84 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background: color-mix(in srgb, var(--background-color) 85%, transparent);
   overflow-x: auto;
 }
+
+.pw-dag {
+  display: flex;
+  align-items: center;
+  min-width: 17rem;
+}
+
+.pw-dag-node {
+  flex: 0 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.28rem 0.5rem;
+  border-radius: 6px;
+  border: 1.35px solid color-mix(in srgb, var(--text-color) 32%, transparent);
+  background: var(--secondary-background-color);
+  line-height: 1.25;
+}
+
+.pw-dag-title, .pw-dag-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-dag-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.pw-dag-sub {
+  font-size: 0.64rem;
+  opacity: 0.72;
+}
+
+.pw-dag-link {
+  flex: 1 0 8px;
+  border-top: 1.5px solid color-mix(in srgb, var(--text-color) 38%, transparent);
+}
+
+.pw-dag-rows {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* A row: its box, a line in and out (the row's own ::before and ::after), and
+   its share of the spine that joins the rows (the box's, placed in the row). */
+.pw-dag-row {
+  position: relative;
+  padding: 0.2rem 14px;
+}
+
+.pw-dag-row::before, .pw-dag-row::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 0.75px);
+  width: 14px;
+  border-top: 1.5px solid color-mix(in srgb, var(--text-color) 38%, transparent);
+}
+
+.pw-dag-row::before { left: 0; }
+.pw-dag-row::after { right: 0; }
+
+.pw-dag-seg::before, .pw-dag-seg::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid color-mix(in srgb, var(--text-color) 38%, transparent);
+}
+
+.pw-dag-seg::before { left: 0; }
+.pw-dag-seg::after { right: 0; }
+.pw-dag-row:first-child .pw-dag-seg::before, .pw-dag-row:first-child .pw-dag-seg::after { top: 50%; }
+.pw-dag-row:last-child .pw-dag-seg::before, .pw-dag-row:last-child .pw-dag-seg::after { bottom: 50%; }
 
 .pw-preflight {
   list-style: none;
@@ -759,15 +849,6 @@ def brand_header_html(
     str
         HTML markup safe for `st.html`.
     """
-    logo = (
-        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
-        'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
-        'stroke-linejoin="round" aria-hidden="true">'
-        '<rect x="3" y="3" width="7" height="7" rx="1"/>'
-        '<rect x="14" y="3" width="7" height="7" rx="1"/>'
-        '<rect x="3" y="14" width="7" height="7" rx="1"/>'
-        '<rect x="14" y="14" width="7" height="7" rx="1"/></svg>'
-    )
     parts = [p for p in (target, wf_dir) if p]
     subtitle = " · ".join(parts) if parts else "Bioimaging HPC workbench"
     ds_name = dataset.strip().rstrip("/").rsplit("/", 1)[-1] if dataset else ""
@@ -782,13 +863,13 @@ def brand_header_html(
         else ""
     )
     status_chip = (
-        f'<span class="pw-chip pw-chip-ok">{_svg_check(11)}Connected</span>'
+        f'<span class="pw-chip pw-chip-ok">{_icon("check", 11)}Connected</span>'
         if connected
-        else f'<span class="pw-chip pw-chip-neutral">{_svg_dot(8)}'
+        else f'<span class="pw-chip pw-chip-neutral">{_icon("dot", 8)}'
         "Not connected</span>"
     )
     active_chip = (
-        f'<span class="pw-chip pw-chip-info pw-num">{_svg_dot(8)}'
+        f'<span class="pw-chip pw-chip-info pw-num">{_icon("dot", 8)}'
         f"{int(n_active)} active</span>"
         if n_active > 0
         else ""
@@ -796,7 +877,7 @@ def brand_header_html(
     return (
         '<div class="pw-header" role="banner">'
         '<div class="pw-header-left">'
-        f'<div class="pw-logo">{logo}</div>'
+        f'<div class="pw-logo">{_icon("grid", 18)}</div>'
         '<div style="min-width:0;">'
         '<h1 class="pw-title">patchworks launcher</h1>'
         f'<p class="pw-subtitle">{_esc(subtitle)}</p>'
@@ -863,14 +944,45 @@ def cluster_capacity_html(info: dict[str, Any] | None) -> str:
     )
 
 
-def pipeline_dag_svg(
+def _dag_node(title: str, sub: str, kind: str = "", accent: str = "") -> str:
+    """One box of the pipeline diagram.
+
+    Parameters
+    ----------
+    title : str
+        Its first line; cut with an ellipsis when too long, and whole in
+        the tooltip.
+    sub : str
+        Its second line, smaller.
+    kind : str, optional
+        An extra class (default none).
+    accent : str, optional
+        Its border's color (default: the neutral one).
+
+    Returns
+    -------
+    str
+    """
+    style = f' style="border-color:{_esc(accent)};"' if accent else ""
+    return (
+        f'<div class="pw-dag-node {_esc(kind)}"{style} '
+        f'title="{_esc(title)} · {_esc(sub)}">'
+        f'<span class="pw-dag-title">{_esc(title)}</span>'
+        f'<span class="pw-dag-sub">{_esc(sub)}</span>'
+        "</div>"
+    )
+
+
+def pipeline_dag_html(
     shared: dict[str, Any],
     segs: list[dict[str, Any]],
     relations: list[dict[str, Any]],
     *,
     bundle: bool = True,
 ) -> str:
-    """Render an inline SVG diagram showing the configured pipeline topology.
+    """Render a diagram of the configured pipeline's steps.
+
+    HTML boxes joined by borders: `st.html` would remove an `<svg>`.
 
     Parameters
     ----------
@@ -886,14 +998,12 @@ def pipeline_dag_svg(
     Returns
     -------
     str
-        HTML wrapper containing an accessible inline `<svg>`.
+        HTML safe for `st.html`; a screen reader gets it as one image,
+        described in words.
     """
     items = segs or [
         {"label_name": "labels", "method": "cellpose", "channel": 0}
     ]
-    n = len(items)
-    height = max(142, 48 + n * 42)
-    mid_y = height / 2.0
     level = shared.get("level", 0)
     src_sub = f"image.zarr · L{level}" if level else "image.zarr"
     rel_count = len(relations)
@@ -906,62 +1016,34 @@ def pipeline_dag_svg(
     else:
         end_sub = "labels"
 
-    nodes = []
+    rows, spoken = [], []
     for idx, seg in enumerate(items):
-        y = mid_y if n == 1 else 28.0 + idx * ((height - 56.0) / max(1, n - 1))
-        label = str(seg.get("label_name") or f"seg_{idx}")[:14]
-        method = str(seg.get("method") or "cellpose")[:12]
+        label = str(seg.get("label_name") or f"seg_{idx}")
+        method = str(seg.get("method") or "cellpose")
         ch = int(seg.get("channel") or 0)
         accent = _CHANNEL_COLORS[ch % len(_CHANNEL_COLORS)]
-        nodes.append(
-            f'<path d="M 102 {mid_y:.1f} C 122 {mid_y:.1f}, 122 {y:.1f}, '
-            f'142 {y:.1f}" fill="none" stroke="currentColor" '
-            'stroke-opacity="0.35" stroke-width="1.5"/>'
-            f'<rect x="142" y="{y - 16:.1f}" width="96" height="32" rx="6" '
-            f'fill="var(--secondary-background-color)" stroke="{accent}" '
-            'stroke-width="1.35"/>'
-            f'<text x="190" y="{y - 2:.1f}" text-anchor="middle" '
-            'fill="currentColor" font-size="11" font-weight="600" '
-            'font-family="JetBrains Mono, ui-monospace, monospace">'
-            f"{_esc(label)}</text>"
-            f'<text x="190" y="{y + 10:.1f}" text-anchor="middle" '
-            'fill="currentColor" fill-opacity="0.65" font-size="9.5">'
-            f"{_esc(method)}</text>"
-            f'<path d="M 238 {y:.1f} C 256 {y:.1f}, 256 {mid_y:.1f}, '
-            f'274 {mid_y:.1f}" fill="none" stroke="currentColor" '
-            'stroke-opacity="0.35" stroke-width="1.5"/>'
-        )
-
+        node = _dag_node(label, method, "pw-dag-seg", accent)
+        rows.append(f'<div class="pw-dag-row">{node}</div>')
+        spoken.append(f"{label} ({method})")
     aria = (
-        f"Pipeline graph: convert to {len(items)} segmentation(s), then merge"
+        f"Pipeline graph: convert to {src_sub}, then {len(items)} "
+        f"segmentation(s): {', '.join(spoken)}, then merge ({end_sub})"
     )
+    link = '<div class="pw-dag-link"></div>'
     return (
         '<div class="pw-dag-wrap">'
-        f'<svg viewBox="0 0 368 {height}" width="100%" role="img" '
-        f'aria-label="{_esc(aria)}" style="display:block;color:var(--text-color);">'
-        f'<rect x="6" y="{mid_y - 18:.1f}" width="96" height="36" rx="6" '
-        'fill="var(--secondary-background-color)" stroke="currentColor" '
-        'stroke-opacity="0.32" stroke-width="1.2"/>'
-        f'<text x="54" y="{mid_y - 2:.1f}" text-anchor="middle" '
-        'fill="currentColor" font-size="11" font-weight="600">Convert</text>'
-        f'<text x="54" y="{mid_y + 11:.1f}" text-anchor="middle" '
-        'fill="currentColor" fill-opacity="0.65" font-size="9.5">'
-        f"{_esc(src_sub)}</text>"
-        + "".join(nodes)
-        + f'<rect x="274" y="{mid_y - 18:.1f}" width="88" height="36" rx="6" '
-        'fill="var(--secondary-background-color)" stroke="#22c55e" '
-        'stroke-width="1.35"/>'
-        f'<text x="318" y="{mid_y - 2:.1f}" text-anchor="middle" '
-        'fill="currentColor" font-size="11" font-weight="600">Merge</text>'
-        f'<text x="318" y="{mid_y + 11:.1f}" text-anchor="middle" '
-        'fill="currentColor" fill-opacity="0.65" font-size="9.5">'
-        f"{_esc(end_sub)}</text>"
-        "</svg></div>"
+        f'<div class="pw-dag" role="img" aria-label="{_esc(aria)}">'
+        + _dag_node("Convert", src_sub)
+        + link
+        + f'<div class="pw-dag-rows">{"".join(rows)}</div>'
+        + link
+        + _dag_node("Merge", end_sub, accent="#22c55e")
+        + "</div></div>"
     )
 
 
 def preflight_checklist_html(checks: list[tuple[bool, str]]) -> str:
-    """Render a compact preflight checklist with SVG status icons.
+    """Render a compact preflight checklist with status icons.
 
     Parameters
     ----------
@@ -976,7 +1058,7 @@ def preflight_checklist_html(checks: list[tuple[bool, str]]) -> str:
     items = []
     for ok, text in checks:
         cls = "pw-chip-ok" if ok else "pw-chip-warn"
-        icon = _svg_check(11) if ok else _svg_alert(11)
+        icon = _icon("check", 11) if ok else _icon("alert", 11)
         items.append(
             "<li>"
             f'<span class="pw-pf-icon {cls}">{icon}</span>'
@@ -1190,9 +1272,9 @@ def pipeline_stepper_html(
         ]
 
     meta_by_state = {
-        "done": ("pw-chip-ok", _svg_check(11), "done"),
-        "active": ("pw-chip-info", _svg_dot(8), "active"),
-        "error": ("pw-chip-err", _svg_alert(11), "failed"),
+        "done": ("pw-chip-ok", _icon("check", 11), "done"),
+        "active": ("pw-chip-info", _icon("dot", 8), "active"),
+        "error": ("pw-chip-err", _icon("alert", 11), "failed"),
         "skip": ("pw-chip-neutral", "", "n/a"),
         "wait": ("pw-chip-neutral", "", "pending"),
     }
@@ -1622,7 +1704,7 @@ def slurm_guardrail_html(
     if not problems:
         return (
             '<div class="pw-guardrail pw-chip-ok" role="status">'
-            f"<span>{_svg_check(12)} sacctmgr MaxWall guardrail: all "
+            f"<span>{_icon('check', 12)} sacctmgr MaxWall guardrail: all "
             "partitions, QOS, GPUs and runtimes fit your account.</span>"
             "</div>"
         )
@@ -1632,7 +1714,7 @@ def slurm_guardrail_html(
         fix_hint = f"<span>Suggested: {_esc(pairs)}</span>"
     return (
         '<div class="pw-guardrail pw-chip-err" role="alert">'
-        f"<span>{_svg_alert(12)} {len(problems)} SLURM limit issue(s) "
+        f"<span>{_icon('alert', 12)} {len(problems)} SLURM limit issue(s) "
         "detected</span>"
         f"{fix_hint}"
         "</div>"
@@ -1738,7 +1820,7 @@ def failure_diagnostic_html(
     return (
         '<div class="pw-diag-card" role="alert">'
         '<div class="pw-diag-head">'
-        f"<span>{_svg_alert(13)} {_esc(title)}</span>"
+        f"<span>{_icon('alert', 13)} {_esc(title)}</span>"
         f'<span class="pw-chip pw-chip-err">{_esc(badge)}</span>'
         "</div>"
         f'<div class="pw-diag-body">{"<br/>".join(details)}</div>'
@@ -1746,8 +1828,8 @@ def failure_diagnostic_html(
     )
 
 
-def picture_width(picture: bytes) -> int:
-    """A picture's width.
+def picture_size(picture: bytes) -> tuple[int, int]:
+    """A picture's size.
 
     Parameters
     ----------
@@ -1756,24 +1838,41 @@ def picture_width(picture: bytes) -> int:
 
     Returns
     -------
-    int
-        In pixels.
+    tuple of int
+        Its `(height, width)`, in pixels.
     """
     import io
 
     from PIL import Image
 
     with Image.open(io.BytesIO(picture)) as image:
-        return image.width
+        return image.height, image.width
+
+
+def _yx(value: Any) -> tuple[float, float]:
+    """A size given once, or per axis, per axis.
+
+    Parameters
+    ----------
+    value : float, tuple of float or None
+        One number for y and x, `(y, x)`, or None for 0.
+
+    Returns
+    -------
+    tuple of float
+        `(y, x)`.
+    """
+    y, x = value if isinstance(value, (tuple, list)) else (value, value)
+    return float(y or 0.0), float(x or 0.0)
 
 
 def composite_channel_image(
     pictures: list[bytes],
     *,
-    diameter_px: float | None = None,
-    overlap_px: float | None = None,
+    diameter_px: float | tuple[float, float] | None = None,
+    overlap_px: float | tuple[float, float] | None = None,
     voxel_xy_um: float | None = None,
-    scale: float = 1.0,
+    scale: float | tuple[float, float] = 1.0,
 ) -> bytes:
     """Blend grayscale channel PNGs into a fluorescence composite PNG.
 
@@ -1781,16 +1880,20 @@ def composite_channel_image(
     ----------
     pictures : list of bytes
         Grayscale PNG bytes, one per channel (up to 4).
-    diameter_px : float or None, optional
-        Calibrated Cellpose/object diameter circle to draw (top-left overlay).
-    overlap_px : float or None, optional
-        Calibrated tile overlap halo width to draw around the diameter circle.
+    diameter_px : float, tuple of float or None, optional
+        Calibrated Cellpose/object diameter circle to draw (top-left overlay),
+        in full-resolution pixels: one number, or `(y, x)` when a pyramid
+        level is not reduced alike in both.
+    overlap_px : float, tuple of float or None, optional
+        Calibrated tile overlap halo width to draw around the diameter circle,
+        in the same pixels.
     voxel_xy_um : float or None, optional
         Lateral pixel size in µm for drawing a bottom-left scale bar.
-    scale : float, optional
-        Picture pixels per image pixel (default 1.0): the diameter, the
-        overlap and the voxel size are the image's, and a picture drawn
-        from a coarser pyramid level has fewer pixels.
+    scale : float or tuple of float, optional
+        Picture pixels per image pixel, or `(y, x)` (default 1.0): the
+        diameter, the overlap and the voxel size are the full-resolution
+        image's, and a picture drawn from a coarser pyramid level has fewer
+        pixels.
 
     Returns
     -------
@@ -1838,31 +1941,35 @@ def composite_channel_image(
     img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
     draw = ImageDraw.Draw(img)
 
-    if (diameter_px and diameter_px > 0) or (overlap_px and overlap_px > 0):
-        d_r = float(diameter_px or 0.0) * scale / 2.0
-        ov = float(overlap_px or 0.0) * scale
-        o_r = d_r + ov if ov > 0 else 0.0
+    s_y, s_x = _yx(scale)
+    d_y, d_x = _yx(diameter_px)
+    ov_y, ov_x = _yx(overlap_px)
+    # Half-axes: an ellipse if the picture's pixels are not square.
+    r_y, r_x = d_y * s_y / 2.0, d_x * s_x / 2.0
+    o_y, o_x = r_y + ov_y * s_y, r_x + ov_x * s_x
+    halo = ov_y > 0 and ov_x > 0
+    if halo or r_x > 0:
         # In the corner, or centred once it would not fit there: always at
         # its true size, cut by the picture's edge if it must be.
-        margin = max(o_r, d_r, 12) + 12
-        cx = int(margin if 2 * margin <= w else w / 2)
-        cy = int(margin if 2 * margin <= h else h / 2)
-        if o_r > 0:
+        m_y, m_x = max(o_y, r_y, 12) + 12, max(o_x, r_x, 12) + 12
+        cx = int(m_x if 2 * m_x <= w else w / 2)
+        cy = int(m_y if 2 * m_y <= h else h / 2)
+        if halo:
             draw.ellipse(
-                [cx - o_r, cy - o_r, cx + o_r, cy + o_r],
+                [cx - o_x, cy - o_y, cx + o_x, cy + o_y],
                 outline=(244, 63, 94),
                 width=2,
             )
-        if d_r > 0:
+        if r_x > 0:
             draw.ellipse(
-                [cx - d_r, cy - d_r, cx + d_r, cy + d_r],
+                [cx - r_x, cy - r_y, cx + r_x, cy + r_y],
                 outline=(56, 189, 248),
                 width=2,
             )
 
     if voxel_xy_um and voxel_xy_um > 0:
         target_um = None
-        um_per_px = voxel_xy_um / scale
+        um_per_px = voxel_xy_um / s_x
         for cand in (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000):
             px = cand / um_per_px
             if w * 0.08 <= px <= w * 0.30:

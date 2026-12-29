@@ -3069,7 +3069,7 @@ def test_ui_style_capacity_dag_preflight_and_kpis():
     assert cap.index("a100") < cap.index("cpu")
     assert "8 / 16 idle" in cap
 
-    dag_single = ui.pipeline_dag_svg(
+    dag_single = ui.pipeline_dag_html(
         {"level": 1},
         [{"label_name": "cell<1>", "method": "cellpose", "channel": 0}],
         [],
@@ -3080,7 +3080,7 @@ def test_ui_style_capacity_dag_preflight_and_kpis():
     assert "cell<1>" not in dag_single
     assert "labels" in dag_single
 
-    dag_multi = ui.pipeline_dag_svg(
+    dag_multi = ui.pipeline_dag_html(
         {"level": 0},
         [
             {"label_name": "nuclei", "method": "cellpose", "channel": 0},
@@ -4002,9 +4002,19 @@ def test_an_older_channels_script_refuses_the_plane():
     assert _captions(at) == ["channel 0", "channel 1"]
 
 
-def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
-    """Its diameter and overlap, at the picture's scale; and the choice
-    survives its segmentation being removed."""
+def _spy_ruler(monkeypatch) -> list[dict]:
+    """Keep what each composite picture's ruler is given.
+
+    Parameters
+    ----------
+    monkeypatch : fixture
+        pytest's.
+
+    Returns
+    -------
+    list of dict
+        Filled as the app runs.
+    """
     import ui_style as ui
 
     drawn = []
@@ -4028,6 +4038,13 @@ def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
         return real(pictures, **kwargs)
 
     monkeypatch.setattr(ui, "composite_channel_image", spy)
+    return drawn
+
+
+def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
+    """Its diameter and overlap, at the picture's scale; and the choice
+    survives its segmentation being removed."""
+    drawn = _spy_ruler(monkeypatch)
     _, at = _channels_app(
         run_kind=core.RUN_KINDS[1], n_segs=3, s0_cpd=30.0, s2_cpd=80.0
     )
@@ -4043,15 +4060,17 @@ def test_the_ruler_follows_the_segmentation_picked(monkeypatch):
         c for c in at.checkbox if c.label == "Composite fluorescence view"
     ).check().run()
     at.button(key="zoom_channels").click().run()
-    assert drawn[-1]["diameter_px"] == 30.0 and drawn[-1]["overlap_px"] is None
+    assert drawn[-1]["diameter_px"] == (30, 30)
+    assert drawn[-1]["overlap_px"] is None
     next(s for s in at.selectbox if s.label == "ruler for").set_value(2).run()
     assert not at.exception
-    assert drawn[-1]["diameter_px"] == 80.0 and drawn[-1]["overlap_px"] == 12
-    assert drawn[-1]["scale"] == 1.0
+    assert drawn[-1]["diameter_px"] == (80, 80)
+    assert drawn[-1]["overlap_px"] == (12, 12)
+    assert drawn[-1]["scale"] == (1.0, 1.0)
     at.number_input(key="n_segs").set_value(2).run()
     assert not at.exception
     assert next(s for s in at.selectbox if s.label == "ruler for").value == 0
-    assert drawn[-1]["diameter_px"] == 30.0
+    assert drawn[-1]["diameter_px"] == (30, 30)
     # One segmentation: nothing to pick.
     at.button_group[0].set_value(core.RUN_KINDS[0]).run()
     assert not at.exception
@@ -4068,8 +4087,14 @@ def test_the_ruler_is_drawn_at_the_pictures_scale():
     import ui_style as ui
 
     region = (0.25, 0.75, 0.25, 0.75)
-    assert core.picture_scale([2, 40, 2048, 2048], region, 1024) == 1.0
-    assert core.picture_scale([2, 40, 2048, 2048], region, 256) == 0.25
+    assert core.picture_scale([2, 40, 2048, 2048], region, (1024, 1024)) == (
+        1.0,
+        1.0,
+    )
+    assert core.picture_scale([2, 40, 1024, 2048], region, (512, 256)) == (
+        1.0,
+        0.25,
+    )
 
     def width(diameter, scale):
         """How wide the circle is drawn.
@@ -4100,6 +4125,81 @@ def test_the_ruler_is_drawn_at_the_pictures_scale():
     assert abs(width(60, 1.0) - 60) <= 2
     assert abs(width(240, 0.25) - 60) <= 2
     assert abs(width(300, 1.0) - 300) <= 2  # large: not drawn smaller
+    assert abs(width((60, 240), (1.0, 0.25)) - 60) <= 2  # per axis
+
+
+def test_level_factor():
+    """From the image's own levels, y and x each; else half per level."""
+    info = {"level_shapes": [[2, 40, 1000, 2000], [2, 10, 500, 500]]}
+    assert core.level_factor(info, 0) == ((1.0, 1.0), True)
+    assert core.level_factor(info, 1) == ((2.0, 4.0), True)  # not z's 4
+    assert core.level_factor(info, 2) == (None, True)
+    assert core.level_factor({}, 0) == ((1.0, 1.0), True)
+    assert core.level_factor({}, 2) == ((4.0, 4.0), False)
+
+
+def test_overlap_yx():
+    assert core.overlap_yx("80") == (80, 80)
+    assert core.overlap_yx("[20, 60, 80]") == (60, 80)  # z is not drawn
+    for unknown in ("auto", "", None, "[", "[8]", "0", "[1, 2, x]"):
+        assert core.overlap_yx(unknown) is None, unknown
+
+
+def _zoomed_ruler(at):
+    """Show the composite zoom, with its ruler.
+
+    Parameters
+    ----------
+    at : AppTest
+        The app, its channels shown (:func:`_channels_app`).
+    """
+    next(
+        c for c in at.checkbox if c.label == "Composite fluorescence view"
+    ).check().run()
+    at.button(key="zoom_channels").click().run()
+    assert not at.exception
+
+
+def test_the_ruler_is_in_the_pixels_of_the_level_segmented(monkeypatch):
+    """At level 1, a pixel is 2 of the image's in y, and here 4 in x."""
+    drawn = _spy_ruler(monkeypatch)
+    info = {
+        **CHANNELS_INFO,
+        "level_shapes": [[2, 40, 2048, 2048], [2, 40, 1024, 512]],
+    }
+    _, at = _channels_app(
+        info,
+        run_kind=core.RUN_KINDS[1],
+        n_segs=2,
+        s0_cpd=30.0,
+        s1_cpd=50.0,
+        level=1,
+    )
+    at.text_input(key="s1_ov").set_value("[5, 10, 20]").run()
+    _zoomed_ruler(at)
+    assert drawn[-1]["diameter_px"] == (60, 120)
+    assert drawn[-1]["voxel_xy_um"] == 0.1  # the image's own, as the scale
+    next(s for s in at.selectbox if s.label == "ruler for").set_value(1).run()
+    assert drawn[-1]["diameter_px"] == (100, 200)
+    assert drawn[-1]["overlap_px"] == (20, 80)
+    (said,) = [c.value for c in at.caption if "pixels of level 1" in c.value]
+    assert "2 × 4" in said and "Assumed" not in said
+    at.number_input(key="level").set_value(0).run()
+    assert drawn[-1]["diameter_px"] == (50, 50)
+    assert not [c for c in at.caption if "pixels of level" in c.value]
+    at.number_input(key="level").set_value(2).run()  # the image has two
+    assert not at.exception
+    assert drawn[-1]["diameter_px"] is None
+    assert any("the image has no level 2" in w.value for w in at.warning)
+
+
+def test_the_ruler_with_an_older_cluster(monkeypatch):
+    """Its report has no level's shape: half per level, and it says so."""
+    drawn = _spy_ruler(monkeypatch)
+    _, at = _channels_app(cpd=30.0, level=2)
+    _zoomed_ruler(at)
+    assert drawn[-1]["diameter_px"] == (120, 120)
+    assert any("4 × 4" in c.value and "Assumed" in c.value for c in at.caption)
 
 
 def test_occupancy_map_shows_where_the_signal_is():
@@ -4172,3 +4272,359 @@ def test_the_theme_defines_the_colors_it_uses():
     assert used and not {v for v in used if f"  {v}: " not in css}
     assert "--primary-color: #22C55E;" in css
     assert "red;}" not in ui.theme_css("red;} body {")
+
+
+def test_no_html_component_is_an_svg():
+    """`st.html` removes `<svg>` in the browser: nothing may rely on one."""
+    import inspect
+
+    import ui_style as ui
+
+    long = "a very <long> label name"
+    segs = [
+        {"label_name": long, "method": "cellpose", "channel": 0},
+        {"label_name": "cilia", "method": "dog", "channel": 2},
+    ]
+    failed = [{"step": "merge", "error": "boom"}]
+    info = {"partitions": {"cpu": {"cpus": 2, "idle_cpus": 1, "gres": []}}}
+    plan = {"grid": [1, 4, 4], "tiles": 16, "tiles_with_signal": 5}
+    done = {
+        "label_name": "a",
+        "seams": {"x": {"seam_rate": 0.2, "interior_rate": 0.1}},
+    }
+    job = {"name": "run_1", "mode": "SLURM job", "kind": "multi"}
+    made = {
+        "theme_css": [()],
+        "brand_header_html": [("u@host", "/wf"), ()],
+        "cluster_capacity_html": [(info,)],
+        "pipeline_dag_html": [({"level": 1}, segs, [])],
+        "preflight_checklist_html": [([(True, "a"), (False, "b")],)],
+        "plan_kpi_strip_html": [([plan],)],
+        "pipeline_stepper_html": [
+            ({}, {"converted": True}, [{"rule": "merge", "state": "failed"}]),
+        ],
+        "seam_quality_html": [([done],)],
+        "layer_stack_html": [(segs,)],
+        "tile_occupancy_grid_html": [([plan],)],
+        "slurm_guardrail_html": [([], info), (["too long"], info)],
+        "job_cards_html": [([job],)],
+        "failure_diagnostic_html": [(failed, [])],
+    }
+    producers = {
+        name
+        for name, f in inspect.getmembers(ui, inspect.isfunction)
+        if not name.startswith("_") and name.endswith(("_html", "_css"))
+    }
+    assert set(made) == producers  # a new one is added above
+    css = ui.theme_css()
+    icons = set()
+    for name, calls in made.items():
+        for args in calls:
+            text = getattr(ui, name)(*args)
+            assert text, name
+            assert "<svg" not in text.lower(), name
+            icons |= set(re.findall(r"pw-icon-(\w+)\"", text))
+    assert icons == set(ui._ICONS)
+    for icon in icons:  # each drawn by the stylesheet
+        assert f'.pw-icon-{icon} {{\n  --pw-icon: url("data:image/svg' in css
+
+    dag = ui.pipeline_dag_html({"level": 1}, segs, [])
+    assert "a very &lt;long&gt; label name" in dag and "<long>" not in dag
+    assert dag.count('class="pw-dag-row"') == 2
+    assert 'role="img"' in dag and "cilia (dog)" in dag
+
+
+def test_the_page_hands_no_svg_to_the_browser():
+    """What the app really shows, in a run with a header, graph and jobs."""
+    _, at = _oom_app()
+    assert "pw-dag" in _html(at)
+    assert "<svg" not in _html(at).lower()
+
+
+def test_the_streamlit_floor_is_one_the_launcher_runs_on():
+    """The oldest release this file passes with, the same in both files."""
+    import tomllib
+
+    here = ROOT / "workflow/launcher"
+    wanted = tomllib.loads((here / "pixi.toml").read_text(encoding="utf-8"))
+    pip = (here / "requirements.txt").read_text(encoding="utf-8")
+    floors = {
+        wanted["dependencies"]["streamlit"],
+        re.search(r"^streamlit(\S+)", pip, re.M).group(1),
+    }
+    assert floors == {">=1.65"}
+
+
+def _step_lines(jid, rule, slurm, mem, end="") -> str:
+    """One step of a controller's log.
+
+    Parameters
+    ----------
+    jid : int
+        Snakemake's job id.
+    rule : str
+        The rule.
+    slurm : int
+        Its SLURM job.
+    mem : int
+        Its memory, in MB.
+    end : str, optional
+        How it ended: "done", "failed", or not yet (default).
+
+    Returns
+    -------
+    str
+    """
+    return (
+        f"rule {rule}:\n    log: /logs/{rule}_{jid}.log\n    jobid: {jid}\n"
+        f"    resources: tmpdir=<TBD>, mem_mb={mem}\n"
+        f"Job {jid} has been submitted with SLURM jobid {slurm} "
+        f"(log: /s/{slurm}.log).\n"
+        + {
+            "": "",
+            "done": f"Finished jobid: {jid} (Rule: {rule})\n",
+            "failed": f"Error in rule {rule}:\n    jobid: {jid}\n"
+            f"    log: /logs/{rule}_{jid}.log\n",
+        }[end]
+    )
+
+
+def test_ended_logs_the_most_telling_first():
+    """Each rule in turn; the largest memory, then the latest, first."""
+    log = "".join(
+        [
+            _step_lines(0, "convert", 100, 64000, "failed"),
+            _step_lines(0, "convert", 101, 128000, "done"),
+            _step_lines(1, "segment", 200, 16000, "failed"),
+            _step_lines(1, "segment", 201, 32000, "failed"),
+            _step_lines(2, "segment", 202, 16000, "failed"),
+            _step_lines(3, "segment", 203, 16000, "done"),
+        ]
+    )
+    assert core.ended_logs(core.parse_steps(log)) == [
+        "/s/100.log",
+        "/s/201.log",
+        "/s/202.log",
+        "/s/200.log",
+    ]
+    assert core.ended_logs([]) == []
+
+
+def _tails_asked(ssh) -> list:
+    """The logs each tails command asked for, kept as they are sent.
+
+    Parameters
+    ----------
+    ssh : _FakeSSH
+        The cluster, whose `exec_command` this wraps.
+
+    Returns
+    -------
+    list of list of str
+        Filled as the app runs.
+    """
+    asked, was = [], ssh.exec_command
+
+    def wrapped(command, timeout=None):
+        """The command, its standard input kept.
+
+        Parameters
+        ----------
+        command : str
+            The command.
+        timeout : float, optional
+            Its time limit.
+
+        Returns
+        -------
+        tuple
+            Its `(stdin, stdout, stderr)`.
+        """
+        stdin, stdout, stderr = was(command, timeout)
+        if core.TAIL_MARK in command:
+            asked.append(paths := [])
+            write = stdin.write
+            stdin.write = lambda t: (write(t), paths.extend(t.splitlines()))
+        return stdin, stdout, stderr
+
+    ssh.exec_command = wrapped
+    return asked
+
+
+def _steps_app(log, **answers):
+    """The app on a multi run whose controller's log is *log*.
+
+    Parameters
+    ----------
+    log : str
+        The controller's log.
+    **answers
+        The cluster's other answers, by what the command contains.
+
+    Returns
+    -------
+    tuple
+        The app, and the logs asked for (:func:`_tails_asked`).
+    """
+    pytest.importorskip("paramiko")
+    ssh = _FakeSSH(
+        {
+            "%i|%j": "",
+            "squeue": "RUNNING\n",
+            "scripts/status.py": "{}",
+            "grep -E": log,
+            **answers,
+        },
+        files=_registry(_job()),
+    )
+    asked = _tails_asked(ssh)
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    return at, asked
+
+
+OOM_LINE = "error: Detected 1 oom_kill event in StepId=1.0\n"
+
+
+def test_memory_advice_covers_every_step():
+    """The convert that ran out is 50 steps back: still advised on."""
+    log = (
+        _step_lines(0, "convert", 100, 64000, "failed")
+        + _step_lines(0, "convert", 101, 128000, "done")
+        + "".join(
+            _step_lines(i, "segment", 200 + i, 16000, "done")
+            for i in range(1, 51)
+        )
+    )
+    at, asked = _steps_app(log, **{"/s/100.log": OOM_LINE})
+    assert any("**convert** ran out of memory" in w.value for w in at.warning)
+    assert at.button(key="apply_oom_memory")
+    assert sum("/s/100.log" in paths for paths in asked) == 1
+    at.run()  # not read again: it does not change
+    assert sum("/s/100.log" in paths for paths in asked) == 1
+    assert any("**convert** ran out of memory" in w.value for w in at.warning)
+
+
+def test_memory_advice_reads_a_bounded_number_of_logs():
+    """200 failed attempts: 60 logs per refresh, and the page says so."""
+    log = "".join(
+        _step_lines(i, "segment", 1000 + i, 16000, "failed")
+        + _step_lines(i, "segment", 2000 + i, 32000, "done")
+        for i in range(200)
+    )
+    at, asked = _steps_app(log, **{"/s/1000.log": OOM_LINE})
+    left = [c.value for c in at.caption if "SLURM logs to read" in c.value]
+    # The last 40 steps' are read with the table; then 60 more.
+    assert len(left) == 1 and "100 more ended attempts" in left[0]
+    assert max(map(len, asked)) <= 100
+    assert not any("ran out of memory" in w.value for w in at.warning)
+    at.run()
+    assert any("40 more ended attempts" in c.value for c in at.caption)
+    at.run()  # the first step's, the last one read
+    assert not any("SLURM logs to read" in c.value for c in at.caption)
+    assert any("**segment** ran out of memory" in w.value for w in at.warning)
+
+
+def _failed_app(monkeypatch, answers=None):
+    """The app on a run ended by a lock, and what redrew the page since.
+
+    Parameters
+    ----------
+    monkeypatch : fixture
+        pytest's.
+    answers : dict, optional
+        Other answers, by command.
+
+    Returns
+    -------
+    tuple
+        The app, and the functions that called `st.rerun()`,
+        filled as the app runs.
+    """
+    pytest.importorskip("paramiko")
+    st = pytest.importorskip("streamlit")
+    status = {
+        "work_dir": "/scratch/run",
+        "segmentations": [],
+        "failures": [
+            {
+                "step": "merge",
+                "error": "LockException: Directory cannot be locked",
+                "log": "/l/merge.log",
+            }
+        ],
+    }
+    ssh = _FakeSSH(
+        {
+            "sbatch": "77\n",
+            "%i|%j": "",
+            "squeue": "DONE\n",
+            "scripts/status.py": json.dumps(status),
+            **(answers or {}),
+        },
+        files={
+            **_registry(_job()),
+            _job()["config"]: b"input: /data/other.czi\nwork_dir: /scratch/o\n"
+            b"label_name: loaded\nmethod: threshold\n",
+        },
+    )
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    reruns, real = [], st.rerun
+
+    def spy(*args, **kwargs):
+        """Note which function redraws the page.
+
+        Parameters
+        ----------
+        *args, **kwargs
+            As `st.rerun` takes them.
+        """
+        reruns.append(sys._getframe(1).f_code.co_name)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(st, "rerun", spy)
+    return at, reruns
+
+
+@pytest.mark.parametrize("how", ["Relaunch", "Unlock & Relaunch"])
+def test_relaunch_shows_the_new_run_at_once(monkeypatch, how):
+    """Its button is in the fragment: the list and cards are outside it."""
+    at, reruns = _failed_app(monkeypatch)
+    before = at.selectbox(key="job_pick").value
+    next(b for b in at.button if b.label == how).click().run()
+    assert not at.exception
+    # Then the monitor's own, as that run has ended: the note outlives it.
+    assert reruns == ["relaunch", "monitor"]
+    picked = at.selectbox(key="job_pick").value
+    # Sent to the browser: a list reset by leaving its value out showed the
+    # run it had before, beside the new run's card and steps.
+    assert at.selectbox(key="job_pick").proto.set_value
+    assert picked != before and len(at.selectbox(key="job_pick").options) == 2
+    assert picked in _html(at)  # its card
+    (note,) = [s.value for s in at.success if "relaunched" in s.value]
+    assert picked in note and "SLURM job 77" in note
+    at.run()  # said once
+    assert not [s for s in at.success if "relaunched" in s.value]
+
+
+def test_a_relaunch_that_fails_says_why(monkeypatch):
+    at, reruns = _failed_app(monkeypatch, {"sbatch": "\n"})
+    next(b for b in at.button if b.label == "Relaunch").click().run()
+    assert not at.exception
+    assert not reruns  # nothing new to show, and the error stays
+    assert any("sbatch failed" in e.value for e in at.error)
+    assert len(at.selectbox(key="job_pick").options) == 1
+
+
+def test_loading_a_failed_runs_config_redraws_the_form(monkeypatch):
+    at, reruns = _failed_app(monkeypatch)
+    at.button(key="load_failed_cfg").click().run()
+    assert not at.exception
+    assert reruns == ["job_failures"]
+    assert at.text_input(key="input").value == "/data/other.czi"
+    assert any("see 1 · Configure" in s.value for s in at.success)
+    at.run()
+    assert not [s for s in at.success if "see 1 · Configure" in s.value]
