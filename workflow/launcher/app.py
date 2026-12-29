@@ -3700,6 +3700,8 @@ def queue_view(rows: list[dict]) -> None:
 # The logs' last lines, fetched together once per refresh (fetch_job).
 _TAILS: dict[str, str] = {}
 TAIL_LINES = 300
+# Steps in the Jobs tab's table; the memory advice looks at all of them.
+SHOWN_STEPS = 40
 
 
 def _fetch_tails(paths) -> None:
@@ -3721,6 +3723,61 @@ def _fetch_tails(paths) -> None:
         stdin_text="".join(f"{p}\n" for p in paths),
     )
     _TAILS.update(core.parse_tails(out, paths))
+
+
+# Ended attempts' SLURM logs read per refresh, beyond the page's own.
+ENDED_LOGS = 60
+
+
+def _ended_verdicts() -> dict:
+    """Why SLURM ended the attempts looked at so far, on this cluster.
+
+    Kept for the session: an ended attempt's log does not change.
+
+    Returns
+    -------
+    dict
+        `{log: why}`; None when SLURM did not end it, "" when its log was
+        empty or missing the first time (asked once more).
+    """
+    return st.session_state.setdefault("ended_verdicts", {}).setdefault(
+        st.session_state.get("ssh_target", ""), {}
+    )
+
+
+def _read_ended(steps: list[dict]) -> int:
+    """Look at why the run's attempts ended, a bounded number per refresh.
+
+    Parameters
+    ----------
+    steps : list of dict
+        All the run's steps.
+
+    Returns
+    -------
+    int
+        How many logs are left for the next refreshes.
+    """
+    seen = _ended_verdicts()
+    logs = [p for p in core.ended_logs(steps) if p not in _TAILS]
+    new = [p for p in logs if p not in seen]
+    ask = (new + [p for p in logs if seen.get(p) == ""])[:ENDED_LOGS]
+    if ask:
+        _, out, _ = run(
+            client,
+            core.tails_command(60),
+            login=False,
+            timeout=60,
+            stdin_text="".join(f"{p}\n" for p in ask),
+        )
+        if out.count(core.TAIL_MARK) < len(ask):
+            return len(new)  # not an answer: asked again next time
+        for path, text in core.parse_tails(out, ask).items():
+            first = path not in seen
+            seen[path] = (
+                "" if first and not text.strip() else core.why_killed(text)
+            )
+    return max(0, len(new) - ENDED_LOGS)
 
 
 def _tail(path: str, lines: int = 60) -> str:
@@ -3834,7 +3891,11 @@ def fetch_job(job: dict, setup: str) -> dict:
             path
             for step in [s for s in data["steps"] if s["state"] != "done"][-5:]
             # Those that failed for good: whether their memory ran out.
-            + [s for s in data["steps"][-40:] if s["state"] == "failed"]
+            + [
+                s
+                for s in data["steps"][-SHOWN_STEPS:]
+                if s["state"] == "failed"
+            ]
             + [
                 s
                 for s in data["steps"]
@@ -3846,10 +3907,11 @@ def fetch_job(job: dict, setup: str) -> dict:
         # Why the earlier attempts failed: what SLURM wrote at their end.
         + [
             e["slurm_log"]
-            for step in data["steps"][-40:]
+            for step in data["steps"][-SHOWN_STEPS:]
             for e in step["earlier"]
         ]
     )
+    data["unread"] = _read_ended(data["steps"])
     return data
 
 
@@ -4018,6 +4080,8 @@ def earlier_attempts(step: dict) -> list[str]:
 def _killed(attempt: dict) -> str | None:
     """Why SLURM ended an attempt at a step, from its SLURM log.
 
+    Never fetches one: a log not read yet (:func:`_read_ended`) says None.
+
     Parameters
     ----------
     attempt : dict
@@ -4028,7 +4092,9 @@ def _killed(attempt: dict) -> str | None:
     str or None
     """
     log = attempt.get("slurm_log")
-    return core.why_killed(_tail(log)) if log else None
+    if log in _TAILS:
+        return core.why_killed(_tail(log))
+    return _ended_verdicts().get(log) or None
 
 
 def memory_advice(steps: list[dict]) -> list[str]:
@@ -4103,7 +4169,7 @@ def apply_memory_button(steps: list[dict]) -> None:
         st.rerun()  # the whole page: Cluster resources is in another tab
 
 
-def steps_view(steps: list[dict], queue: list[dict]) -> None:
+def steps_view(steps: list[dict], queue: list[dict], unread: int = 0) -> None:
     """The workflow's steps: where each runs, and the log of each one not
     done.
 
@@ -4113,6 +4179,8 @@ def steps_view(steps: list[dict], queue: list[dict]) -> None:
         From the controller's log.
     queue : list of dict
         Your jobs in the queue, for their states.
+    unread : int, optional
+        How many ended attempts' logs were not read yet (default 0).
     """
     if not steps:
         return
@@ -4127,18 +4195,30 @@ def steps_view(steps: list[dict], queue: list[dict]) -> None:
             "SLURM job": s["slurm_job"] or "",
             "earlier attempts": "; ".join(earlier_attempts(s)),
         }
-        for s in steps[-40:]
+        for s in steps[-SHOWN_STEPS:]
     ]
-    advice = memory_advice(steps[-40:])
+    advice = memory_advice(steps)  # any step may have run out, not the last
     with section(
         ":material/account_tree: Steps",
         f"{sum(s['state'] == 'done' for s in steps)} of {len(steps)} done; "
-        "the latest attempt of each",
+        "the latest attempt of each"
+        + (
+            f", the last {SHOWN_STEPS} steps"
+            if len(steps) > SHOWN_STEPS
+            else ""
+        ),
     ):
         st.dataframe(rows, hide_index=True)
         for text in advice:
             st.warning(text, icon=":material/memory:")
-        apply_memory_button(steps[-40:])
+        if unread:
+            st.caption(
+                f":material/hourglass_top: {unread} more ended attempts' "
+                f"SLURM logs to read ({ENDED_LOGS} per refresh, the largest "
+                "memory first): until then, the memory advice may miss a "
+                "step. **Refresh** reads the next ones."
+            )
+        apply_memory_button(steps)
         open_steps = [s for s in steps if s["state"] != "done"][-5:]
         for s in open_steps:
             state = states.get(s["slurm_job"] or "", s["state"])
@@ -6012,14 +6092,14 @@ with tab_jobs:
                 # How far it got and its steps first; then what failed (with
                 # its logs) and what it made; the controller's log last.
                 status = job_progress(job, data["steps"], data["status"])
-                steps_view(data["steps"], data["queue"])
+                steps_view(data["steps"], data["queue"], data["unread"])
                 if status:
                     job_failures(
                         status,
                         job=job,
                         alive=alive,
                         setup=setup,
-                        advice=memory_advice(data["steps"][-40:]),
+                        advice=memory_advice(data["steps"]),
                     )
                     job_results(status)
             with st.expander(

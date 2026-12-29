@@ -12,6 +12,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -2974,6 +2975,46 @@ def oom_memory(
             "enough": enough if enough > short else following,
         }
     return out
+
+
+def ended_logs(steps: list[dict[str, Any]]) -> list[str]:
+    """The SLURM logs that say why attempts ended, the most telling first.
+
+    A run may have thousands, each read from the cluster: the first ones
+    should answer for :func:`oom_memory`. So the rules take turns, and for
+    each the attempts given the most memory come first (one that ran out
+    decides how much to ask), then the latest.
+
+    Parameters
+    ----------
+    steps : list of dict
+        The run's steps (:func:`parse_steps`).
+
+    Returns
+    -------
+    list of str
+        One per attempt that did not finish: the retried ones, and the last
+        try of the steps that failed.
+    """
+    per_rule: dict[str, list[tuple[int, int, str]]] = {}
+    for i, step in enumerate(steps):
+        ended = list(step.get("earlier") or [])
+        if step["state"] == "failed":
+            ended.append(step)
+        for attempt in ended:
+            if attempt.get("slurm_log"):
+                per_rule.setdefault(step["rule"], []).append(
+                    (int(attempt.get("mem_mb") or 0), i, attempt["slurm_log"])
+                )
+    turns = [
+        [log for _, _, log in sorted(found, reverse=True)]
+        for _, found in sorted(per_rule.items())
+    ]
+    return list(
+        dict.fromkeys(
+            log for turn in zip_longest(*turns) for log in turn if log
+        )
+    )
 
 
 def recommended_memory(

@@ -4253,3 +4253,174 @@ def test_the_streamlit_floor_is_one_the_launcher_runs_on():
         re.search(r"^streamlit(\S+)", pip, re.M).group(1),
     }
     assert floors == {">=1.65"}
+
+
+def _step_lines(jid, rule, slurm, mem, end="") -> str:
+    """One step of a controller's log.
+
+    Parameters
+    ----------
+    jid : int
+        Snakemake's job id.
+    rule : str
+        The rule.
+    slurm : int
+        Its SLURM job.
+    mem : int
+        Its memory, in MB.
+    end : str, optional
+        How it ended: "done", "failed", or not yet (default).
+
+    Returns
+    -------
+    str
+    """
+    return (
+        f"rule {rule}:\n    log: /logs/{rule}_{jid}.log\n    jobid: {jid}\n"
+        f"    resources: tmpdir=<TBD>, mem_mb={mem}\n"
+        f"Job {jid} has been submitted with SLURM jobid {slurm} "
+        f"(log: /s/{slurm}.log).\n"
+        + {
+            "": "",
+            "done": f"Finished jobid: {jid} (Rule: {rule})\n",
+            "failed": f"Error in rule {rule}:\n    jobid: {jid}\n"
+            f"    log: /logs/{rule}_{jid}.log\n",
+        }[end]
+    )
+
+
+def test_ended_logs_the_most_telling_first():
+    """Each rule in turn; the largest memory, then the latest, first."""
+    log = "".join(
+        [
+            _step_lines(0, "convert", 100, 64000, "failed"),
+            _step_lines(0, "convert", 101, 128000, "done"),
+            _step_lines(1, "segment", 200, 16000, "failed"),
+            _step_lines(1, "segment", 201, 32000, "failed"),
+            _step_lines(2, "segment", 202, 16000, "failed"),
+            _step_lines(3, "segment", 203, 16000, "done"),
+        ]
+    )
+    assert core.ended_logs(core.parse_steps(log)) == [
+        "/s/100.log",
+        "/s/201.log",
+        "/s/202.log",
+        "/s/200.log",
+    ]
+    assert core.ended_logs([]) == []
+
+
+def _tails_asked(ssh) -> list:
+    """The logs each tails command asked for, kept as they are sent.
+
+    Parameters
+    ----------
+    ssh : _FakeSSH
+        The cluster, whose `exec_command` this wraps.
+
+    Returns
+    -------
+    list of list of str
+        Filled as the app runs.
+    """
+    asked, was = [], ssh.exec_command
+
+    def wrapped(command, timeout=None):
+        """The command, its standard input kept.
+
+        Parameters
+        ----------
+        command : str
+            The command.
+        timeout : float, optional
+            Its time limit.
+
+        Returns
+        -------
+        tuple
+            Its `(stdin, stdout, stderr)`.
+        """
+        stdin, stdout, stderr = was(command, timeout)
+        if core.TAIL_MARK in command:
+            asked.append(paths := [])
+            write = stdin.write
+            stdin.write = lambda t: (write(t), paths.extend(t.splitlines()))
+        return stdin, stdout, stderr
+
+    ssh.exec_command = wrapped
+    return asked
+
+
+def _steps_app(log, **answers):
+    """The app on a multi run whose controller's log is *log*.
+
+    Parameters
+    ----------
+    log : str
+        The controller's log.
+    **answers
+        The cluster's other answers, by what the command contains.
+
+    Returns
+    -------
+    tuple
+        The app, and the logs asked for (:func:`_tails_asked`).
+    """
+    pytest.importorskip("paramiko")
+    ssh = _FakeSSH(
+        {
+            "%i|%j": "",
+            "squeue": "RUNNING\n",
+            "scripts/status.py": "{}",
+            "grep -E": log,
+            **answers,
+        },
+        files=_registry(_job()),
+    )
+    asked = _tails_asked(ssh)
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    assert not at.exception
+    return at, asked
+
+
+OOM_LINE = "error: Detected 1 oom_kill event in StepId=1.0\n"
+
+
+def test_memory_advice_covers_every_step():
+    """The convert that ran out is 50 steps back: still advised on."""
+    log = (
+        _step_lines(0, "convert", 100, 64000, "failed")
+        + _step_lines(0, "convert", 101, 128000, "done")
+        + "".join(
+            _step_lines(i, "segment", 200 + i, 16000, "done")
+            for i in range(1, 51)
+        )
+    )
+    at, asked = _steps_app(log, **{"/s/100.log": OOM_LINE})
+    assert any("**convert** ran out of memory" in w.value for w in at.warning)
+    assert at.button(key="apply_oom_memory")
+    assert sum("/s/100.log" in paths for paths in asked) == 1
+    at.run()  # not read again: it does not change
+    assert sum("/s/100.log" in paths for paths in asked) == 1
+    assert any("**convert** ran out of memory" in w.value for w in at.warning)
+
+
+def test_memory_advice_reads_a_bounded_number_of_logs():
+    """200 failed attempts: 60 logs per refresh, and the page says so."""
+    log = "".join(
+        _step_lines(i, "segment", 1000 + i, 16000, "failed")
+        + _step_lines(i, "segment", 2000 + i, 32000, "done")
+        for i in range(200)
+    )
+    at, asked = _steps_app(log, **{"/s/1000.log": OOM_LINE})
+    left = [c.value for c in at.caption if "SLURM logs to read" in c.value]
+    # The last 40 steps' are read with the table; then 60 more.
+    assert len(left) == 1 and "100 more ended attempts" in left[0]
+    assert max(map(len, asked)) <= 100
+    assert not any("ran out of memory" in w.value for w in at.warning)
+    at.run()
+    assert any("40 more ended attempts" in c.value for c in at.caption)
+    at.run()  # the first step's, the last one read
+    assert not any("SLURM logs to read" in c.value for c in at.caption)
+    assert any("**segment** ran out of memory" in w.value for w in at.warning)

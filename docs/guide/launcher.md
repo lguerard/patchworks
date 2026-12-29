@@ -157,6 +157,9 @@ and gives the voxel size, to pick the channels and a diameter by:
   you set, stays with this cluster and profile, and **Undo** takes it back.
   **Relaunch** repeats the run's own command, with the memory it had:
   launch from *2 · Plan & launch* to use the new one (it resumes too).
+  Every step of the run counts, not only those in the table. In a run with
+  very many retries, each refresh reads the logs of 60 more, and the page
+  says how many are left.
 - **Directory locked.** After a killed run, **Unlock & Relaunch** does
   both.
 - **Load config into 1 · Configure** puts the run's settings back in the
