@@ -4239,3 +4239,17 @@ def test_the_page_hands_no_svg_to_the_browser():
     _, at = _oom_app()
     assert "pw-dag" in _html(at)
     assert "<svg" not in _html(at).lower()
+
+
+def test_the_streamlit_floor_is_one_the_launcher_runs_on():
+    """The oldest release this file passes with, the same in both files."""
+    import tomllib
+
+    here = ROOT / "workflow/launcher"
+    wanted = tomllib.loads((here / "pixi.toml").read_text(encoding="utf-8"))
+    pip = (here / "requirements.txt").read_text(encoding="utf-8")
+    floors = {
+        wanted["dependencies"]["streamlit"],
+        re.search(r"^streamlit(\S+)", pip, re.M).group(1),
+    }
+    assert floors == {">=1.65"}

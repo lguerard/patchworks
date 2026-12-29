@@ -37,7 +37,8 @@ not live in a terminal, and it never starts a run with a typo in a key.
 
     The launcher has its own small [pixi](https://pixi.sh) workspace, which
     works on Linux, macOS and Windows. Without pixi:
-    `pip install -r requirements.txt && streamlit run app.py`.
+    `pip install -r requirements.txt && streamlit run app.py`
+    (Streamlit 1.65 or later).
 
 !!! warning
     The form takes real cluster passwords, and with *SSH key* it logs in

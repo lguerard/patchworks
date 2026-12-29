@@ -19,7 +19,8 @@ pixi run start            # http://localhost:8501
 
 `pixi.toml` here is a workspace of its own (like `../viewer/`): it solves
 on Linux, macOS and Windows and holds only Streamlit, paramiko and PyYAML.
-Without pixi: `pip install -r requirements.txt && streamlit run app.py`.
+Without pixi: `pip install -r requirements.txt && streamlit run app.py`
+(Streamlit 1.65 or later).
 
 Run it on your own machine, or on a server inside the institute network
 for a team. Each visitor logs in with their own cluster account, isolated
