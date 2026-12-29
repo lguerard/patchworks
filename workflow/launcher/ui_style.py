@@ -590,8 +590,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .pw-occ-cell {
-  height: 20px;
-  border-radius: 4px;
+  height: var(--pw-occ-h, 20px);
+  border-radius: min(4px, 20%);
   border: 1px solid transparent;
 }
 
@@ -1364,13 +1364,175 @@ def layer_stack_html(segs: list[dict[str, Any]]) -> str:
     return '<div class="pw-layer-stack" role="list">' + "".join(rows) + "</div>"
 
 
+# The most cells an occupancy grid may have on a side: check.py sends fewer,
+# so a larger one is not its own.
+_OCC_MAX_SIDE = 64
+
+
+def _occupancy_cells(value: Any) -> list[list[bool]] | None:
+    """A plan's `occupancy_grid`, if it is one.
+
+    Parameters
+    ----------
+    value : object
+        What the report holds: rows of booleans, or nothing in the report
+        of an older workflow.
+
+    Returns
+    -------
+    list of list of bool or None
+        None unless it is a rectangle of booleans of a sane size.
+    """
+    if not isinstance(value, list) or not 0 < len(value) <= _OCC_MAX_SIDE:
+        return None
+    if not all(isinstance(row, list) for row in value):
+        return None
+    width = len(value[0])
+    if not 0 < width <= _OCC_MAX_SIDE:
+        return None
+    if any(len(row) != width for row in value):
+        return None
+    if not all(isinstance(cell, bool) for row in value for cell in row):
+        return None
+    return value
+
+
+def _centered_cells(rows: int, cols: int, share: float) -> list[list[bool]]:
+    """Cells lit from the middle out: how many, not where.
+
+    Parameters
+    ----------
+    rows, cols : int
+        The grid's size.
+    share : float
+        The share of the cells to light, in [0, 1].
+
+    Returns
+    -------
+    list of list of bool
+    """
+    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
+    order = sorted(
+        range(rows * cols),
+        key=lambda i: ((i // cols - cy) ** 2 + (i % cols - cx) ** 2, i),
+    )
+    lit = set(order[: round(rows * cols * share)])
+    return [[r * cols + c in lit for c in range(cols)] for r in range(rows)]
+
+
+def _occupancy_card_html(
+    plan: dict[str, Any],
+    title: str,
+    *,
+    empty_threshold: float | None,
+    skip_empty: bool,
+) -> str:
+    """One segmentation's tile occupancy card.
+
+    Parameters
+    ----------
+    plan : dict
+        Its plan, from `check.py`.
+    title : str
+        The card's heading.
+    empty_threshold : float or None
+        Configured `empty_threshold` (None means automatic Otsu).
+    skip_empty : bool
+        Whether empty-tile skipping is enabled.
+
+    Returns
+    -------
+    str
+        HTML, or `""` when *plan* lacks grid/tiles.
+    """
+    grid = plan.get("grid")
+    total = int(plan.get("tiles") or 0)
+    if not grid or total <= 0:
+        return ""
+    if len(grid) >= 2:
+        ny, nx = max(1, int(grid[-2])), max(1, int(grid[-1]))
+    else:
+        ny, nx = 1, max(1, int(grid[0]))
+    sig_raw = plan.get("tiles_with_signal")
+    if skip_empty and sig_raw is not None:
+        sig = max(0, min(total, int(sig_raw)))
+    else:
+        sig = total
+    known = not skip_empty or sig_raw is not None
+    # With skipping off every tile runs, wherever the signal is.
+    cells = (
+        _occupancy_cells(plan.get("occupancy_grid"))
+        if skip_empty and sig_raw is not None
+        else None
+    )
+    columns, size = "minmax(0, 1fr)", ""
+    if cells is not None:
+        # Square cells, smaller the more there are: a map, not a chart.
+        px = max(7, min(22, 280 // max(len(cells), len(cells[0]))))
+        columns, size = f"{px}px", f"gap:2px;--pw-occ-h:{px}px;"
+        # The counts are of tiles; a cell is a column of them, or more.
+        grouped = len(cells) < ny or len(cells[0]) < nx
+        note = (
+            "seen from above: a green cell holds signal in at least one of "
+            + ("the neighbouring tiles it groups" if grouped else "its z tiles")
+        )
+    else:
+        rows, cols = min(8, ny), min(12, nx)
+        cells = _centered_cells(rows, cols, sig / total if known else 0.0)
+        if not known:
+            note = "where the signal is is not known yet"
+        elif not skip_empty:
+            note = "every tile is segmented"
+        else:
+            note = "how many tiles, not where they are"
+    if not skip_empty:
+        pill_cls, pill_txt = "pw-chip-neutral", "skip_empty off"
+    elif empty_threshold is None:
+        pill_cls, pill_txt = "pw-chip-info", "Otsu (auto)"
+    else:
+        pill_cls, pill_txt = "pw-chip-info", f"thr {empty_threshold:g}"
+    skipped = max(0, total - sig)
+    pct = round(100 * skipped / total)
+    foot = (
+        f"<span>{sig:,} / {total:,} signal tiles</span>"
+        f"<span>{skipped:,} skipped ({pct}% GPU saved)</span>"
+        if known
+        else f"<span>{total:,} tiles</span><span>no occupancy map yet</span>"
+    )
+    return (
+        '<div class="pw-occ-card">'
+        '<div class="pw-occ-head">'
+        f"<strong>{_esc(title)}</strong>"
+        f'<span class="pw-chip {pill_cls} pw-num">{_esc(pill_txt)}</span>'
+        "</div>"
+        f'<div class="pw-occ-grid" role="img" aria-label="{_esc(note)}" '
+        f'style="{size}grid-template-columns:repeat({len(cells[0])}, '
+        f'{columns});">'
+        + "".join(
+            '<div class="pw-occ-cell pw-occ-sig"></div>'
+            if cell
+            else '<div class="pw-occ-cell pw-occ-empty"></div>'
+            for row in cells
+            for cell in row
+        )
+        + "</div>"
+        f'<div class="pw-occ-foot"><span>{_esc(note)}</span></div>'
+        f'<div class="pw-occ-foot">{foot}</div>'
+        "</div>"
+    )
+
+
 def tile_occupancy_grid_html(
     plans: list[dict[str, Any]],
     *,
     empty_threshold: float | None = None,
     skip_empty: bool = True,
 ) -> str:
-    """Render a visual tile occupancy map from `check.py` plan stats.
+    """Render a tile occupancy map per plan of a `check.py` report.
+
+    The map is the real one, seen from above, when the plan has an
+    `occupancy_grid`; else (an older workflow on the cluster) only the
+    share of tiles with signal, drawn from the middle out.
 
     Parameters
     ----------
@@ -1384,64 +1546,20 @@ def tile_occupancy_grid_html(
     Returns
     -------
     str
-        HTML card safe for `st.html`, or `""` when *plans* lacks grid/tiles.
+        HTML cards safe for `st.html`, or `""` when *plans* lacks
+        grid/tiles.
     """
-    if not plans:
-        return ""
-    first = plans[0]
-    grid = first.get("grid")
-    total = int(first.get("tiles") or 0)
-    if not grid or total <= 0:
-        return ""
-    if len(grid) >= 2:
-        ny, nx = max(1, int(grid[-2])), max(1, int(grid[-1]))
-    else:
-        ny, nx = 1, max(1, int(grid[0]))
-    cols = min(12, nx)
-    rows = min(8, ny)
-    n_cells = rows * cols
-    sig_raw = first.get("tiles_with_signal")
-    if skip_empty and sig_raw is not None:
-        sig = max(0, min(total, int(sig_raw)))
-    else:
-        sig = total
-    active_cells = round(n_cells * sig / total) if total else 0
-    # Place active cells clustered near the center to mimic a specimen footprint.
-    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
-    order = sorted(
-        range(n_cells),
-        key=lambda i: ((i // cols - cy) ** 2 + (i % cols - cx) ** 2, i),
-    )
-    active_set = set(order[:active_cells])
-    cells = [
-        '<div class="pw-occ-cell pw-occ-sig"></div>'
-        if i in active_set
-        else '<div class="pw-occ-cell pw-occ-empty"></div>'
-        for i in range(n_cells)
-    ]
-    if not skip_empty:
-        pill_cls, pill_txt = "pw-chip-neutral", "skip_empty off"
-    elif empty_threshold is None:
-        pill_cls, pill_txt = "pw-chip-info", "Otsu (auto)"
-    else:
-        pill_cls, pill_txt = "pw-chip-info", f"thr {empty_threshold:g}"
-    skipped = max(0, total - sig)
-    pct = round(100 * skipped / total) if total else 0
-    return (
-        '<div class="pw-occ-card">'
-        '<div class="pw-occ-head">'
-        "<strong>Tile occupancy map</strong>"
-        f'<span class="pw-chip {pill_cls} pw-num">{_esc(pill_txt)}</span>'
-        "</div>"
-        f'<div class="pw-occ-grid" '
-        f'style="grid-template-columns:repeat({cols}, minmax(0, 1fr));">'
-        + "".join(cells)
-        + "</div>"
-        '<div class="pw-occ-foot">'
-        f"<span>{sig:,} / {total:,} signal tiles</span>"
-        f"<span>{skipped:,} skipped ({pct}% GPU saved)</span>"
-        "</div>"
-        "</div>"
+    title = "Tile occupancy map"
+    return "".join(
+        _occupancy_card_html(
+            plan,
+            f"{title}: {plan.get('label_name') or f'segmentation {i}'}"
+            if len(plans) > 1
+            else title,
+            empty_threshold=empty_threshold,
+            skip_empty=skip_empty,
+        )
+        for i, plan in enumerate(plans, 1)
     )
 
 

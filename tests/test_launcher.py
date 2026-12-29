@@ -3796,6 +3796,67 @@ def test_the_ruler_is_drawn_at_the_pictures_scale():
     assert abs(width(300, 1.0) - 300) <= 2  # large: not drawn smaller
 
 
+def test_occupancy_map_shows_where_the_signal_is():
+    import ui_style as ui
+
+    def lit(html):
+        """The cells of a card, True when green.
+
+        Parameters
+        ----------
+        html : str
+            The card.
+
+        Returns
+        -------
+        list of bool
+        """
+        return [
+            c == "sig" for c in re.findall(r"pw-occ-cell pw-occ-(\w+)", html)
+        ]
+
+    plan = {"grid": [3, 2, 3], "tiles": 18, "tiles_with_signal": 4}
+    cells = [[True, False, False], [False, False, True]]
+    real = ui.tile_occupancy_grid_html([{**plan, "occupancy_grid": cells}])
+    assert lit(real) == [True, False, False, False, False, True]
+    assert "4 / 18 signal tiles" in real and "its z tiles" in real
+    coarse = ui.tile_occupancy_grid_html(
+        [{**plan, "grid": [3, 4, 6], "occupancy_grid": cells}]
+    )
+    assert "neighbouring tiles it groups" in coarse
+    # An older report, or a grid that is not one: the share, said so.
+    share = ui.tile_occupancy_grid_html([plan])
+    assert sum(lit(share)) == 1 and "not where they are" in share
+    for bad in (
+        [],
+        [[]],
+        [[True], [True, False]],
+        ["ab"],
+        [["<b>"]],
+        {"a": 1},
+        [[True] * 500],
+    ):
+        assert (
+            ui.tile_occupancy_grid_html([{**plan, "occupancy_grid": bad}])
+            == share
+        )
+    # Every tile runs, or nothing is known: no map claims otherwise.
+    every = ui.tile_occupancy_grid_html(
+        [{**plan, "occupancy_grid": cells}], skip_empty=False
+    )
+    assert all(lit(every)) and "18 / 18" in every
+    unknown = ui.tile_occupancy_grid_html([{**plan, "tiles_with_signal": None}])
+    assert not any(lit(unknown)) and "signal tiles" not in unknown
+    # One map per segmentation, each named.
+    two = ui.tile_occupancy_grid_html(
+        [
+            {**plan, "label_name": "a<b"},
+            {**plan, "label_name": "c", "occupancy_grid": cells},
+        ]
+    )
+    assert "a&lt;b" in two and "map: c" in two and len(lit(two)) == 12
+
+
 def test_the_theme_defines_the_colors_it_uses():
     """Streamlit defines none on its page: borders and marks were lost."""
     import ui_style as ui

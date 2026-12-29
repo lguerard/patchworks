@@ -2607,7 +2607,9 @@ def show_check(report: dict) -> None:
         st.success("Every config is valid.", icon=":material/check_circle:")
     if rows:
         plans = [
-            seg["plan"] for seg in report["segmentations"] if seg.get("plan")
+            {**seg["plan"], "label_name": seg["label_name"]}
+            for seg in report["segmentations"]
+            if seg.get("plan")
         ]
         kpi_html = ui.plan_kpi_strip_html(plans)
         if kpi_html:
