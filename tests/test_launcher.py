@@ -3432,3 +3432,14 @@ def test_app_v3_recipes_and_autofix_qos():
         "segment": "rtx4090-1week"
     }
     assert not any("'rtx4090-1day' is not one" in e.value for e in at.error)
+
+
+def test_the_theme_defines_the_colors_it_uses():
+    """Streamlit defines none on its page: borders and marks were lost."""
+    import ui_style as ui
+
+    css = ui.theme_css("#22C55E")
+    used = set(re.findall(r"var\((--[\w-]+)\)", css))
+    assert used and not {v for v in used if f"  {v}: " not in css}
+    assert "--primary-color: #22C55E;" in css
+    assert "red;}" not in ui.theme_css("red;} body {")

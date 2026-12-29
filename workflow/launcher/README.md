@@ -55,10 +55,13 @@ setting does, its usual values and an example (the texts are in
    this folder's TIFFs as one image*: the input becomes `folder/*.tif`,
    and a `sequence_pattern` (which part of each file name is the z plane,
    channel or time point) is guessed from the file names, for you to
-   check. Once the image is converted, *See the channels* shows each
-   channel (its maximum over z) and the voxel size, to pick the channels
-   by.
-1. **Configure tab.** *Start from a template or a past run* loads a
+   check. This *Cluster & SSH* drawer starts folded once a connection and
+   a workflow folder are there (the arrow at the top left opens it). The
+   bar above the tabs shows the image, the free CPUs of the GPU
+   partitions, how many launched runs are active, and *Inspect YAML*:
+   every config the form would upload.
+1. **Configure tab.** *Lab recipes* fill the form for a usual case in one
+   click and keep the image and work_dir. *Start from a template or a past run* loads a
    template, a past launch, or any config or multi config on the cluster,
    back into the form (a setting the form cannot hold is named, not
    dropped silently). *Save as template* (in *Check*) keeps the form's
@@ -69,6 +72,11 @@ setting does, its usual values and an example (the texts are in
    segmentation(s) (one tab each), relations and review, outputs, and a
    final *Check* that lists anything still missing (an empty input or
    work_dir is refused) before it shows the configs it will upload.
+   - *See the channels*, once the image is converted: each channel (its
+     maximum over z, or one z plane: `scripts/channels.py --z-slice`), a
+     zoom into any region, the voxel size; a *composite fluorescence view*
+     and, on the zoom, a *calibrated ruler* with the diameter and overlap
+     of the segmentation picked, at the picture's scale.
    - Shared settings (input, work_dir, conversion, compression, tiling, GPU,
      merge/pyramid) are entered once.
    - Each segmentation gets its own label name, channel, method (cellpose,
@@ -96,14 +104,17 @@ setting does, its usual values and an example (the texts are in
    - *Cluster resources*: each step's partition, QOS, GPU, runtime and
      memory, from the workflow profile (a preset's `profile:`, default
      `profile/slurm`). Change a cell to change it for this run only: the
-     run gets its own copy of the profile. *Check against my account*
-     reads `sacctmgr` and says what sbatch would refuse: a partition or
-     QOS the account lacks, a runtime over the QOS's MaxWall.
+     run gets its own copy of the profile. It is checked against
+     `sinfo` and `sacctmgr` as you change it, and says what sbatch would
+     refuse: a partition or QOS the account lacks, a runtime over the QOS's
+     MaxWall. *Auto-fix QOS* picks the shortest QOS that fits.
    - *Check and plan* uploads the configs and runs `scripts/check.py` on
      them on the cluster, in the run's environment: every problem the
      run would hit, and once the image is converted the workflow's own
      plan per segmentation (tiles, how many hold signal, GPU jobs, memory
-     per tile, size of the result). The image comes from launching with
+     per tile, size of the result), with a map of the tiles that hold
+     signal, seen from above (`occupancy_grid` in the report; an older
+     workflow sends none, and only their share is drawn). The image comes from launching with
      *Convert only* (the run's first step, which a later run skips).
      *Try it on a GPU* submits a short job on the segment partition that
      runs the method on 3 real tiles: a picture of one tile per
@@ -122,12 +133,18 @@ setting does, its usual values and an example (the texts are in
        Fine for short runs only.
 3. **Jobs tab.** Launched jobs are recorded on the cluster in
    `<workflow dir>/.streamlit_launcher_logs/jobs.jsonl`. After a reload, a
-   new browser or another machine, the app finds them again. For each:
+   new browser or another machine, the app finds them again: click one of
+   the latest runs' cards, or pick any in the *job* list. For each:
    - the SLURM/process state, **Stop** (as Ctrl-C: Snakemake cancels the
      jobs it submitted; or force), **Unlock** after a killed run, and
      **Relaunch** (the same command again: it resumes);
    - progress per segmentation (`scripts/status.py`: GPU jobs done out of
      how many, merged), and any step that failed with why and what to do;
+   - a step that ran out of memory: how much to ask for, and *Apply
+     recommended memory to Cluster resources* to do so in one click, for
+     the next launches from this page (never less than asked for already;
+     *Undo* takes it back). *Relaunch* keeps the memory the run had;
+   - a run stopped by a lock: *Unlock & Relaunch* in one click;
    - while it runs, your patchworks jobs in the SLURM queue and why each
      waits (its turn, a QOS limit ...), flagging one that never starts;
    - once merged, the results: object counts, the seam report, the

@@ -10,6 +10,7 @@ so both dark and light themes preserve legible contrast.
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 # Fluorescence-inspired channel accent colors for the live DAG nodes.
@@ -93,26 +94,48 @@ def _svg_dot(size: int = 10) -> str:
     )
 
 
-def theme_css() -> str:
+def theme_css(primary: str | None = None) -> str:
     """Return the global stylesheet injected once at launcher startup.
 
-    Uses Streamlit's own theme custom properties (`--background-color`,
-    `--secondary-background-color`, `--text-color`, `--primary-color`) so
-    both dark and light modes render cleanly. Never emits `.st-key-advanced_`
-    selectors so `launcher_core.simple_style` remains isolated.
+    Streamlit gives its page no theme custom properties, so the ones used
+    here (`--background-color`, `--secondary-background-color`,
+    `--text-color`, `--primary-color`) are defined from the text color the
+    page inherits, over transparency: both dark and light modes render
+    cleanly. Never emits `.st-key-advanced_` selectors so
+    `launcher_core.simple_style` remains isolated.
+
+    Parameters
+    ----------
+    primary : str, optional
+        The theme's primary color, `#rrggbb` (default, or if it is not
+        one: Streamlit's own).
 
     Returns
     -------
     str
         A `<style>` block ready for `st.html`.
     """
-    return """<style>
+    if not re.fullmatch(r"#[0-9a-fA-F]{3,8}", primary or ""):
+        primary = "#ff4b4b"
+    variables = (
+        ":root {\n"
+        f"  --primary-color: {primary};\n"
+        "  --text-color: currentColor;\n"
+        "  --background-color: transparent;\n"
+        "  --secondary-background-color: "
+        "color-mix(in srgb, currentColor 4%, transparent);\n"
+        "}\n"
+    )
+    return (
+        f"<style>\n{variables}"
+        + """
 /* Keep live auto-refresh regions crisp instead of dimming while redrawing. */
 [data-stale='true'] { opacity: 1 !important; transition: none !important; }
 
 /* Subtle HPC workbench spacing and typography polish. */
 .block-container {
-  padding-top: 1.15rem !important;
+  /* Under Streamlit's own toolbar (3.75rem), which hid the header. */
+  padding-top: 4.25rem !important;
   padding-bottom: 2.25rem !important;
   max-width: 1440px !important;
 }
@@ -669,6 +692,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   }
 }
 </style>"""
+    )
 
 
 def brand_header_html(

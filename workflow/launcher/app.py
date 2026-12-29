@@ -51,7 +51,7 @@ st.set_page_config(
 )
 
 # Keep live auto-refresh regions crisp and apply the workbench theme CSS.
-st.html(ui.theme_css())
+st.html(ui.theme_css(st.get_option("theme.primaryColor")))
 
 CLUSTERS = core.load_clusters(Path(__file__).with_name("clusters.yaml"))
 
